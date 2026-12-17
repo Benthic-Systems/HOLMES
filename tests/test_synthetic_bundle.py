@@ -1,9 +1,11 @@
 """Consumer tests for the SYNTHETIC-ONLY positive bundle generator.
 
 The generator (``tests.synthetic_bundle``) writes a deterministic,
-contract-shaped synthetic bundle. These tests prove determinism, acceptance by
-the mock adapter, and that corruption is refused. No real export exists and
-Phase 2 remains BLOCKED.
+contract-shaped synthetic bundle. The A1-A6 PASS verdicts in that bundle are
+MOCK-CONTRACT FIXTURE DATA ONLY - they exercise the mock adapter's accept
+path and are NOT a real gate pass, NOT verification, NOT integration and NOT a
+Phase 2 unblock. These tests prove determinism, mock-contract acceptance and
+corruption refusal. No real export exists and Phase 2 remains BLOCKED.
 """
 
 import hashlib
@@ -57,7 +59,7 @@ class TestSyntheticBundleGenerator(unittest.TestCase):
                     name,
                 )
 
-    def test_generated_bundle_is_accepted_by_the_mock_adapter(self):
+    def test_generated_bundle_accepted_by_mock_contract_only(self):
         with tempfile.TemporaryDirectory() as root:
             summary = synthetic_bundle.build_bundle(root)
             export = mock_export.load_export_dir(root)
@@ -80,6 +82,9 @@ class TestSyntheticBundleGenerator(unittest.TestCase):
         self.assertIs(manifest["account_id_recorded"], False)
         # No verification claim is made by a synthetic fixture.
         self.assertNotIn("verified", manifest)
+        # The A1-A6 PASS values are fixture data to exercise the accept path.
+        self.assertIn("not a real gate pass", manifest["fixture_note"])
+        self.assertEqual(set(manifest["identity_gate"]["verdicts"].values()), {"PASS"})
         for record in servants:
             self.assertIs(record["synthetic"], True)
             self.assertTrue(record["synthetic_label"].startswith("SYNTHETIC-"))

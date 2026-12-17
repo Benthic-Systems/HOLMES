@@ -8,6 +8,10 @@ Every value is explicitly synthetic:
 
 * manifest ``synthetic: true``, ``real_export: false``,
   ``account_id_recorded: false``, and NO ``verified`` claim is made;
+* the manifest ``identity_gate`` A1-A6 ``PASS`` values are MOCK-CONTRACT
+  FIXTURE DATA ONLY: they exist to exercise the mock adapter's accept path.
+  They are NOT a real gate pass, NOT verification of any export, NOT an
+  integration, and they do NOT unblock Phase 2;
 * servant IDs are SYNTHETIC SENTINELS (9000001, 9000002) with
   ``SYNTHETIC-*`` labels - they are not FGO IDs and are not derived from any
   real servant;
@@ -26,6 +30,13 @@ import os
 from holmes.mock_export import REQUIRED_GATES, SCHEMA_VERSION
 
 SEED = "holmes-synthetic-v1"
+
+# MOCK-CONTRACT FIXTURE DATA ONLY: never a real gate pass or verification.
+MOCK_CONTRACT_FIXTURE_NOTE = (
+    "SYNTHETIC fixture: identity_gate A1-A6 PASS values exercise the mock "
+    "adapter accept path only; not a real gate pass, not verification, not "
+    "integration, and no Phase 2 unblock"
+)
 
 SYNTHETIC_SERVANTS = (
     {
@@ -140,6 +151,7 @@ def build_bundle(root, seed=SEED):
     manifest = {
         "synthetic": True,
         "real_export": False,
+        "fixture_note": MOCK_CONTRACT_FIXTURE_NOTE,
         "schema_version": SCHEMA_VERSION,
         "run_id": "SYNTHETIC-%s" % seed,
         "account_id_recorded": False,
@@ -154,6 +166,7 @@ def build_bundle(root, seed=SEED):
             "report_path": "gate-report.txt",
             "report_sha256": _sha256(gate_bytes),
             "constants_sha256": _sha256(b"SYNTHETIC gate constants"),
+            # MOCK-CONTRACT FIXTURE DATA ONLY - see MOCK_CONTRACT_FIXTURE_NOTE.
             "verdicts": {gate: "PASS" for gate in REQUIRED_GATES},
         },
         "owner_waiver": None,

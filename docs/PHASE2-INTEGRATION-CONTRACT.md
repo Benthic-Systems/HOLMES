@@ -46,6 +46,16 @@ and the HOLMES corrections record (`docs/SPEC-CORRECTIONS.md`, SC-1..SC-7).
 - **R**: readable from the in-game UI. **D**: derived by joining offline
   Atlas static data. **U**: unfetched/blocked - stays null, never guessed.
 
+### 2.1 Synthetic fixtures are not verification
+
+`tests/synthetic_bundle.py` deterministically produces a contract-shaped
+SYNTHETIC fixture that the mock adapter accepts. Its manifest A1-A6 `PASS`
+values are MOCK-CONTRACT FIXTURE DATA ONLY: they exercise the accept path.
+They are NOT a real gate pass, NOT verification of any export, NOT an
+integration, and they do NOT unblock Phase 2. SAINTGRAPH's own unverified
+sample is a separate producer-side artifact (no gate pass); HOLMES imports no
+SAINTGRAPH data and never treats a fixture as an export.
+
 ## 3. Current identity state (why no export is verified)
 
 Recorded state as of 2026-12-17 (SAINTGRAPH Phase 0 re-run, shared authority):

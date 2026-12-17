@@ -50,6 +50,41 @@ def _symlink_or_skip(test_case, target, link):
         test_case.skipTest("symlink creation not permitted on this host: %s" % exc)
 
 
+def _patch_islink_only(target):
+    """Make ``os.path.islink`` report True only for ``target``.
+
+    A portable stand-in for creating a real symlink (which needs privileges on
+    some hosts): only the filesystem predicate is mocked, so the loader's
+    refusal branch is exercised. Other paths keep the real behaviour.
+    """
+    real = os.path.islink
+    target_key = os.path.normcase(os.path.abspath(target))
+
+    def fake(path):
+        try:
+            key = os.path.normcase(os.path.abspath(path))
+        except (OSError, ValueError):
+            return real(path)
+        return True if key == target_key else real(path)
+
+    return mock.patch("holmes.mock_export.os.path.islink", side_effect=fake)
+
+
+def _patch_realpath_only(target, resolved):
+    """Make ``os.path.realpath`` resolve ``target`` to ``resolved``."""
+    real = os.path.realpath
+    target_key = os.path.normcase(os.path.abspath(target))
+
+    def fake(path, *args, **kwargs):
+        try:
+            key = os.path.normcase(os.path.abspath(path))
+        except (OSError, ValueError):
+            return real(path, *args, **kwargs)
+        return resolved if key == target_key else real(path, *args, **kwargs)
+
+    return mock.patch("holmes.mock_export.os.path.realpath", side_effect=fake)
+
+
 class TestPathBoundaries(unittest.TestCase):
     def test_parent_traversal_entry_refused(self):
         with tempfile.TemporaryDirectory() as root:
@@ -156,6 +191,46 @@ class TestFixedFileBoundaries(unittest.TestCase):
             os.makedirs(os.path.join(root, "manifest.json"))
             reasons = _refusal_reasons(self, root)
         self.assertIn("manifest.json is missing", reasons)
+
+
+class TestSymlinkRefusalWithMockedFilesystem(unittest.TestCase):
+    """Portable symlink-refusal checks for hosts that cannot create symlinks.
+
+    Only the filesystem predicate for the target path is mocked; the real
+    symlink tests above remain skip-when-unavailable.
+    """
+
+    def test_manifest_symlink_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            synthetic_bundle.build_bundle(root)
+            with _patch_islink_only(os.path.join(root, "manifest.json")):
+                reasons = _refusal_reasons(self, root)
+        self.assertIn("manifest.json is a symlink", reasons)
+
+    def test_record_file_symlink_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            synthetic_bundle.build_bundle(root)
+            with _patch_islink_only(os.path.join(root, "servants.jsonl")):
+                reasons = _refusal_reasons(self, root)
+        self.assertIn("servants.jsonl is a symlink", reasons)
+
+    def test_manifest_entry_symlink_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            synthetic_bundle.build_bundle(root)
+            _add_file_entry(root, "link.txt")
+            with _patch_islink_only(os.path.join(root, "link.txt")):
+                reasons = _refusal_reasons(self, root)
+        self.assertIn("'link.txt' is a symlink", reasons)
+
+    def test_manifest_entry_resolving_outside_root_refused(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as outside:
+            synthetic_bundle.build_bundle(root)
+            _add_file_entry(root, "link.bin")
+            with _patch_realpath_only(
+                os.path.join(root, "link.bin"), os.path.join(outside, "outside.bin")
+            ):
+                reasons = _refusal_reasons(self, root)
+        self.assertIn("resolves outside the export directory", reasons)
 
 
 class TestResourceLimits(unittest.TestCase):
