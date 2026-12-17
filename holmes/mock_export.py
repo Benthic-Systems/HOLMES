@@ -1,0 +1,419 @@
+"""SYNTHETIC-ONLY mock of a verified SAINTGRAPH export adapter.
+
+This module is a MOCK. It does not talk to SAINTGRAPH, a device, adb, a VM or
+the network, and it never claims a real SAINTGRAPH export. It validates
+synthetic fixture dictionaries shaped like the Phase 2 integration contract
+(``docs/PHASE2-INTEGRATION-CONTRACT.md``) so the contract's machine-checkable
+rules can be tested OFFLINE.
+
+HOLMES Phase 2 remains BLOCKED (``PHASE2_STATUS``): SAINTGRAPH Phase 0 is
+FAIL (A1) / STOP, there is no verified roster scan, and CE identity handling
+is unresolved. This adapter contains no runtime unblock flag and no real
+integration path; it only refuses or accepts SYNTHETIC fixtures that carry
+the declared contract shape, provenance and a passing identity-gate record.
+
+Fail-closed rules (contract sections 3-8):
+
+* only ``SCHEMA_VERSION`` is accepted; anything else is refused;
+* the manifest must be marked ``synthetic: true`` - a real export is refused
+  because no real integration exists;
+* every identity gate A1..A6 must be PASS; a WAIVED gate needs a written
+  owner waiver and can never carry an accepted identity;
+* a parked item is never accepted as a roster record;
+* every non-null field must have status R or D; every U field must be null;
+* a CE inventory is refused until a CE Phase 0 exists (equip records are
+  all-U placeholders or absent);
+* every file listed in the manifest is verified on disk by size and
+  SHA-256 before it is read.
+
+No performance, FPS, gauge or A-vs-B claim is made here.
+"""
+
+import hashlib
+import json
+import os
+import re
+from dataclasses import dataclass
+
+SCHEMA_VERSION = "holmes-synthetic-export/1"
+
+# Phase 2 stays blocked: this is a declaration, not a toggle.
+PHASE2_STATUS = "BLOCKED"
+ADAPTER_KIND = "synthetic-only mock (no real SAINTGRAPH integration)"
+
+REQUIRED_GATES = ("A1", "A2", "A3", "A4", "A5", "A6")
+GATE_PASS = "PASS"
+GATE_WAIVED = "WAIVED"
+
+CARD_TYPES = frozenset(("arts", "buster", "quick"))
+
+# Fields that may be R or D when present, and U when blocked.
+IDENTITY_FIELDS = ("atlas_id", "collection_no", "class_name", "rarity", "attribute", "cards")
+U_FIELDS = ("np_level", "fou_atk", "fou_hp", "atk_displayed", "hp_displayed", "bond")
+PLACEHOLDER_EQUIP_FIELDS = ("atlas_id", "level", "mlb", "atk", "hp", "effect", "equipped_by")
+
+_HEX64 = re.compile(r"^[0-9A-Fa-f]{64}$")
+
+
+class ExportNotVerified(Exception):
+    """The synthetic export does not satisfy the contract. Carries reasons."""
+
+    def __init__(self, reasons):
+        self.reasons = tuple(reasons)
+        super().__init__("export refused: " + "; ".join(self.reasons))
+
+
+@dataclass(frozen=True)
+class VerifiedExport:
+    """A synthetic contract-shaped export that passed the mock validation."""
+
+    schema_version: str
+    run_id: str
+    servants: tuple
+    equips: tuple
+    waived_gates: tuple
+
+    def is_real_integration(self):
+        """Never: this adapter is synthetic-only and Phase 2 stays BLOCKED."""
+        return False
+
+
+def _is_hex64(value):
+    return isinstance(value, str) and bool(_HEX64.match(value))
+
+
+def _non_empty_str(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _check_manifest(manifest, reasons):
+    """Shape/provenance checks on the manifest. Returns the gate verdicts."""
+    if not isinstance(manifest, dict):
+        reasons.append("manifest is not an object")
+        return {}, ()
+    if manifest.get("synthetic") is not True:
+        reasons.append(
+            "adapter is synthetic-only and this manifest is not marked synthetic: "
+            "no real SAINTGRAPH export is integrated (Phase 2 remains BLOCKED)"
+        )
+    if manifest.get("schema_version") != SCHEMA_VERSION:
+        reasons.append(
+            "unknown schema version %r (accepted: %r)" % (manifest.get("schema_version"), SCHEMA_VERSION)
+        )
+    if manifest.get("account_id_recorded") is not False:
+        reasons.append("manifest must declare account_id_recorded: false")
+    if not _non_empty_str(manifest.get("run_id")):
+        reasons.append("manifest run_id is missing or empty")
+    guest = manifest.get("guest") or {}
+    for key in ("fingerprint", "kernel", "display"):
+        if not _non_empty_str(guest.get(key)):
+            reasons.append("manifest guest.%s is missing or empty" % key)
+    fgo = manifest.get("fgo_version") or {}
+    if not _non_empty_str(fgo.get("version_name")):
+        reasons.append("manifest fgo_version.version_name is missing or empty")
+    if not isinstance(fgo.get("version_code"), int):
+        reasons.append("manifest fgo_version.version_code must be an integer")
+    atlas = manifest.get("atlas_snapshot") or {}
+    if not _non_empty_str(atlas.get("snapshot_hash")):
+        reasons.append("manifest atlas_snapshot.snapshot_hash is missing or empty")
+    if not isinstance(atlas.get("data_ver"), int):
+        reasons.append("manifest atlas_snapshot.data_ver must be an integer")
+
+    gate = manifest.get("identity_gate") or {}
+    if not _non_empty_str(gate.get("report_path")):
+        reasons.append("identity_gate.report_path is missing or empty")
+    if not _is_hex64(gate.get("report_sha256")):
+        reasons.append("identity_gate.report_sha256 must be a 64-hex SHA-256")
+    if not _is_hex64(gate.get("constants_sha256")):
+        reasons.append("identity_gate.constants_sha256 must be a 64-hex SHA-256")
+    verdicts = gate.get("verdicts") or {}
+
+    waived = []
+    for gate_id in REQUIRED_GATES:
+        verdict = verdicts.get(gate_id)
+        if verdict == GATE_PASS:
+            continue
+        if verdict == GATE_WAIVED:
+            if _non_empty_str(manifest.get("owner_waiver")):
+                waived.append(gate_id)
+            else:
+                reasons.append(
+                    "identity gate %s is WAIVED without a written owner waiver" % gate_id
+                )
+            continue
+        reasons.append(
+            "identity gate %s is %r, not PASS: parked is not passed" % (gate_id, verdict)
+        )
+    return verdicts, tuple(waived)
+
+
+def _check_parked(parked, reasons):
+    """Every parked entry needs a reason and resume point; ids are reserved."""
+    if not isinstance(parked, list):
+        reasons.append("manifest parked list is missing or not a list")
+        return set()
+    parked_ids = set()
+    for index, entry in enumerate(parked):
+        if not isinstance(entry, dict):
+            reasons.append("parked entry %d is not an object" % index)
+            continue
+        for key in ("item", "reason", "resume_point"):
+            if not _non_empty_str(entry.get(key)):
+                reasons.append("parked entry %d lacks a non-empty %r" % (index, key))
+        if entry.get("atlas_id") is not None:
+            if not isinstance(entry["atlas_id"], int):
+                reasons.append("parked entry %d atlas_id is not an integer" % index)
+            else:
+                parked_ids.add(entry["atlas_id"])
+    return parked_ids
+
+
+def _check_files(manifest, reasons):
+    """Shape checks for the manifest file list (existence is checked on load)."""
+    entries = manifest.get("files")
+    if not isinstance(entries, list) or not entries:
+        reasons.append("manifest files list is missing or empty")
+        return
+    seen = set()
+    by_path = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            reasons.append("manifest file entry is not an object")
+            continue
+        path = entry.get("path")
+        if not _non_empty_str(path):
+            reasons.append("manifest file entry has no path")
+            continue
+        if path in seen:
+            reasons.append("duplicate manifest file %r" % path)
+            continue
+        seen.add(path)
+        by_path[path] = entry
+        if not isinstance(entry.get("bytes"), int) or entry["bytes"] < 0:
+            reasons.append("manifest file %r has no valid byte size" % path)
+        if not _is_hex64(entry.get("sha256")):
+            reasons.append("manifest file %r has no 64-hex SHA-256" % path)
+    if "servants.jsonl" not in by_path:
+        reasons.append("manifest does not list the consumed servants.jsonl")
+    gate = manifest.get("identity_gate") or {}
+    report_path = gate.get("report_path")
+    if _non_empty_str(report_path):
+        entry = by_path.get(report_path)
+        if entry is None:
+            reasons.append("gate report %r is not listed in manifest files" % report_path)
+        elif entry.get("sha256") != gate.get("report_sha256"):
+            reasons.append("gate report %r SHA-256 does not match identity_gate.report_sha256" % report_path)
+
+
+def _check_servant(record, index, parked_ids, waived, reasons):
+    where = "servant record %d" % index
+    if not isinstance(record, dict):
+        reasons.append("%s is not an object" % where)
+        return None
+    required = IDENTITY_FIELDS + ("level", "skill_levels", "field_status", "source") + U_FIELDS
+    missing = [key for key in required if key not in record]
+    if missing:
+        reasons.append("%s is missing required fields %s" % (where, missing))
+        return None
+    status = record.get("field_status")
+    if not isinstance(status, dict):
+        reasons.append("%s field_status is not an object" % where)
+        return None
+
+    for key in IDENTITY_FIELDS + ("level", "skill_levels"):
+        value = record.get(key)
+        declared = status.get(key)
+        if declared not in ("R", "D"):
+            reasons.append("%s field %r must be R or D, got %r" % (where, key, declared))
+        if value is None:
+            reasons.append("%s field %r is null despite status %r" % (where, key, declared))
+        if waived and key in IDENTITY_FIELDS and value is not None:
+            reasons.append(
+                "%s carries identity field %r under a WAIVED gate: a waived gate "
+                "is never passed and its affected fields must be U" % (where, key)
+            )
+
+    for key in U_FIELDS:
+        if record.get(key) is not None:
+            reasons.append("%s field %r must stay null (U), got %r" % (where, key, record.get(key)))
+        if status.get(key) != "U":
+            reasons.append("%s field %r must be declared U, got %r" % (where, key, status.get(key)))
+
+    source = record.get("source")
+    if not isinstance(source, dict):
+        reasons.append("%s source provenance is not an object" % where)
+    else:
+        if not _is_hex64(source.get("screenshot_sha256")):
+            reasons.append("%s source.screenshot_sha256 must be a 64-hex SHA-256" % where)
+        if not _non_empty_str(source.get("captured_at")):
+            reasons.append("%s source.captured_at is missing or empty" % where)
+
+    atlas_id = record.get("atlas_id")
+    if not isinstance(atlas_id, int):
+        reasons.append("%s atlas_id must be an integer" % where)
+    if not isinstance(record.get("collection_no"), int):
+        reasons.append("%s collection_no must be an integer (kept separate from atlas_id)" % where)
+    rarity = record.get("rarity")
+    if not isinstance(rarity, int) or not 0 <= rarity <= 5:
+        reasons.append("%s rarity must be an integer 0..5" % where)
+    level = record.get("level")
+    if not isinstance(level, int) or level < 1:
+        reasons.append("%s level must be an integer >= 1" % where)
+    cards = record.get("cards")
+    if (
+        not isinstance(cards, (list, tuple))
+        or len(cards) != 5
+        or any(card not in CARD_TYPES for card in cards)
+    ):
+        reasons.append("%s cards must be five values from %s" % (where, sorted(CARD_TYPES)))
+    skills = record.get("skill_levels")
+    if (
+        not isinstance(skills, (list, tuple))
+        or len(skills) != 3
+        or any(not isinstance(level_, int) or level_ < 0 for level_ in skills)
+    ):
+        reasons.append("%s skill_levels must be three integers >= 0" % where)
+    if isinstance(atlas_id, int) and atlas_id in parked_ids:
+        reasons.append(
+            "%s accepts atlas_id %s which the manifest lists as parked: park is not pass"
+            % (where, atlas_id)
+        )
+    return atlas_id if isinstance(atlas_id, int) else None
+
+
+def _check_equips(records, reasons):
+    for index, record in enumerate(records):
+        where = "equip record %d" % index
+        if not isinstance(record, dict):
+            reasons.append("%s is not an object" % where)
+            continue
+        status = record.get("field_status") or {}
+        for key in PLACEHOLDER_EQUIP_FIELDS:
+            if key not in record:
+                reasons.append("%s is missing field %r" % (where, key))
+            elif record[key] is not None:
+                reasons.append(
+                    "%s claims CE field %r = %r: CE handling is blocked until a CE "
+                    "Phase 0 exists (Phase 2 remains BLOCKED)" % (where, key, record[key])
+                )
+            if status.get(key) != "U":
+                reasons.append("%s field %r must be declared U" % (where, key))
+
+
+def validate_export(manifest, servant_records, equip_records=()):
+    """Validate a synthetic export in memory. Raises ExportNotVerified."""
+    reasons = []
+    if not isinstance(servant_records, (list, tuple)) or not servant_records:
+        reasons.append("no servant records: a partial or empty export is never assembled into a roster")
+        servant_records = ()
+    if not isinstance(equip_records, (list, tuple)):
+        reasons.append("equip records must be a list")
+        equip_records = ()
+
+    verdicts, waived = _check_manifest(manifest, reasons)
+    if isinstance(manifest, dict):
+        _check_files(manifest, reasons)
+        parked_ids = _check_parked(manifest.get("parked"), reasons)
+    else:
+        parked_ids = set()
+
+    accepted_ids = []
+    for index, record in enumerate(servant_records):
+        atlas_id = _check_servant(record, index, parked_ids, bool(waived), reasons)
+        if atlas_id is not None:
+            accepted_ids.append(atlas_id)
+    if len(accepted_ids) != len(set(accepted_ids)):
+        reasons.append("duplicate atlas_id among accepted servant records")
+
+    _check_equips(equip_records, reasons)
+
+    if reasons:
+        raise ExportNotVerified(reasons)
+    return VerifiedExport(
+        schema_version=manifest["schema_version"],
+        run_id=manifest["run_id"],
+        servants=tuple(servant_records),
+        equips=tuple(equip_records),
+        waived_gates=waived,
+    )
+
+
+def _read_manifest(root, reasons):
+    path = os.path.join(root, "manifest.json")
+    if not os.path.isfile(path):
+        reasons.append("manifest.json is missing")
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, json.JSONDecodeError) as exc:
+        reasons.append("manifest.json is unreadable: %s" % exc)
+        return None
+
+
+def _read_jsonl(path, reasons, required):
+    if not os.path.isfile(path):
+        if required:
+            reasons.append("%s is missing" % os.path.basename(path))
+        return []
+    records = []
+    with open(path, "r", encoding="utf-8") as fh:
+        for lineno, line in enumerate(fh, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                records.append(json.loads(line))
+            except json.JSONDecodeError as exc:
+                reasons.append("%s line %d is not JSON: %s" % (os.path.basename(path), lineno, exc))
+    return records
+
+
+def _verify_files(root, manifest, reasons):
+    for entry in manifest.get("files") or []:
+        if not isinstance(entry, dict):
+            continue
+        rel = entry.get("path")
+        if not _non_empty_str(rel):
+            continue
+        normalized = rel.replace("\\", "/")
+        if os.path.isabs(rel) or ".." in normalized.split("/"):
+            reasons.append("manifest file path %r is not a safe relative path" % rel)
+            continue
+        full = os.path.join(root, *normalized.split("/"))
+        if not os.path.isfile(full):
+            reasons.append("manifest file missing on disk: %s" % rel)
+            continue
+        with open(full, "rb") as fh:
+            data = fh.read()
+        if entry.get("bytes") != len(data):
+            reasons.append(
+                "manifest file %r size %r != on-disk %d" % (rel, entry.get("bytes"), len(data))
+            )
+        digest = hashlib.sha256(data).hexdigest()
+        if not _is_hex64(entry.get("sha256")) or entry["sha256"].lower() != digest:
+            reasons.append("manifest file %r SHA-256 does not match on-disk bytes" % rel)
+
+
+def load_export_dir(path):
+    """Load and verify a SYNTHETIC export directory against the contract.
+
+    Reads manifest.json, servants.jsonl and an optional equips.jsonl, verifies
+    every manifest file entry by size and SHA-256, then applies the same shape
+    checks as ``validate_export``. Any problem raises ExportNotVerified.
+    """
+    reasons = []
+    root = os.path.abspath(path)
+    manifest = _read_manifest(root, reasons)
+    servants = _read_jsonl(os.path.join(root, "servants.jsonl"), reasons, required=True)
+    equips = _read_jsonl(os.path.join(root, "equips.jsonl"), reasons, required=False)
+    if isinstance(manifest, dict):
+        _verify_files(root, manifest, reasons)
+    export = None
+    try:
+        export = validate_export(manifest, servants, equips)
+    except ExportNotVerified as exc:
+        reasons.extend(exc.reasons)
+    if reasons or export is None:
+        raise ExportNotVerified(reasons or ["export could not be verified"])
+    return export
