@@ -54,6 +54,15 @@ PLACEHOLDER_EQUIP_FIELDS = ("atlas_id", "level", "mlb", "atk", "hp", "effect", "
 
 _HEX64 = re.compile(r"[0-9A-Fa-f]{64}")
 
+# Declared resource bounds for the synthetic loader (declared, not measured).
+# They are generous for synthetic fixtures and bound memory from unverified
+# input; exceeding any of them is a refusal, never a partial read.
+MAX_MANIFEST_BYTES = 8 * 1024 * 1024
+MAX_DATA_FILE_BYTES = 64 * 1024 * 1024
+MAX_LINE_BYTES = 1024 * 1024
+MAX_MANIFEST_FILES = 10000
+MAX_JSONL_RECORDS = 100000
+
 
 class ExportNotVerified(Exception):
     """The synthetic export does not satisfy the contract. Carries reasons."""
@@ -98,6 +107,33 @@ def _object(parent, key, reasons):
         )
         return {}
     return value
+
+
+def _resolve_inside_root(root, rel):
+    """Resolve a manifest-relative path inside the export directory.
+
+    Returns ``(full_path, reason)``. ``reason`` is None only for a regular
+    file that stays inside the export directory after resolution. Escapes
+    (``..``, absolute, drive-relative, symlink/junction targets outside),
+    symlinks and non-regular files are refused.
+    """
+    normalized = rel.replace("\\", "/")
+    if rel.startswith(("/", "\\")) or os.path.isabs(rel) or ".." in normalized.split("/"):
+        return None, "manifest file path %r is not a safe relative path" % rel
+    full = os.path.join(root, *normalized.split("/"))
+    real_root = os.path.realpath(root)
+    try:
+        inside = os.path.commonpath([real_root, os.path.realpath(full)]) == real_root
+    except (OSError, ValueError):
+        # Different drives or an unrepresentable path: an escape, not a file.
+        inside = False
+    if not inside:
+        return None, "manifest file path %r resolves outside the export directory" % rel
+    if os.path.islink(full):
+        return None, "manifest file %r is a symlink; a frozen export must contain regular files" % rel
+    if not os.path.isfile(full):
+        return None, "manifest file missing on disk: %s" % rel
+    return full, None
 
 
 def _non_empty_str(value):
@@ -379,8 +415,19 @@ def validate_export(manifest, servant_records, equip_records=()):
 
 def _read_manifest(root, reasons):
     path = os.path.join(root, "manifest.json")
+    if os.path.islink(path):
+        reasons.append("manifest.json is a symlink; a frozen export must contain regular files")
+        return None
     if not os.path.isfile(path):
         reasons.append("manifest.json is missing")
+        return None
+    try:
+        size = os.path.getsize(path)
+    except OSError as exc:
+        reasons.append("manifest.json is unreadable: %s" % exc)
+        return None
+    if size > MAX_MANIFEST_BYTES:
+        reasons.append("manifest.json exceeds the declared %d-byte limit" % MAX_MANIFEST_BYTES)
         return None
     try:
         with open(path, "r", encoding="utf-8") as fh:
@@ -391,41 +438,85 @@ def _read_manifest(root, reasons):
 
 
 def _read_jsonl(path, reasons, required):
+    name = os.path.basename(path)
+    if os.path.islink(path):
+        reasons.append("%s is a symlink; a frozen export must contain regular files" % name)
+        return []
     if not os.path.isfile(path):
         if required:
-            reasons.append("%s is missing" % os.path.basename(path))
+            reasons.append("%s is missing" % name)
+        return []
+    try:
+        size = os.path.getsize(path)
+    except OSError as exc:
+        reasons.append("%s is unreadable: %s" % (name, exc))
+        return []
+    if size > MAX_DATA_FILE_BYTES:
+        reasons.append("%s exceeds the declared %d-byte limit" % (name, MAX_DATA_FILE_BYTES))
         return []
     records = []
+    lineno = 0
     with open(path, "r", encoding="utf-8") as fh:
-        for lineno, line in enumerate(fh, 1):
+        while True:
+            line = fh.readline(MAX_LINE_BYTES + 1)
+            if not line:
+                break
+            lineno += 1
+            if len(line) > MAX_LINE_BYTES:
+                reasons.append(
+                    "%s has a line over the declared %d-character limit"
+                    % (name, MAX_LINE_BYTES)
+                )
+                return []
+            if len(records) >= MAX_JSONL_RECORDS:
+                reasons.append(
+                    "%s has more than the declared %d records" % (name, MAX_JSONL_RECORDS)
+                )
+                return []
             line = line.strip()
             if not line:
                 continue
             try:
                 records.append(json.loads(line))
             except json.JSONDecodeError as exc:
-                reasons.append("%s line %d is not JSON: %s" % (os.path.basename(path), lineno, exc))
+                reasons.append("%s line %d is not JSON: %s" % (name, lineno, exc))
     return records
 
 
 def _verify_files(root, manifest, reasons):
-    for entry in manifest.get("files") or []:
+    entries = manifest.get("files") or []
+    if len(entries) > MAX_MANIFEST_FILES:
+        reasons.append(
+            "manifest lists %d files, over the declared limit %d"
+            % (len(entries), MAX_MANIFEST_FILES)
+        )
+        return
+    for entry in entries:
         if not isinstance(entry, dict):
             continue
         rel = entry.get("path")
         if not _non_empty_str(rel):
             continue
-        normalized = rel.replace("\\", "/")
-        if os.path.isabs(rel) or ".." in normalized.split("/"):
-            reasons.append("manifest file path %r is not a safe relative path" % rel)
+        declared = entry.get("bytes")
+        if not _is_int(declared) or declared < 0 or declared > MAX_DATA_FILE_BYTES:
+            reasons.append(
+                "manifest file %r declares an invalid or oversized byte size %r"
+                % (rel, declared)
+            )
             continue
-        full = os.path.join(root, *normalized.split("/"))
-        if not os.path.isfile(full):
-            reasons.append("manifest file missing on disk: %s" % rel)
+        full, reason = _resolve_inside_root(root, rel)
+        if reason is not None:
+            reasons.append(reason)
+            continue
+        if os.path.getsize(full) > MAX_DATA_FILE_BYTES:
+            reasons.append(
+                "manifest file %r exceeds the declared %d-byte limit"
+                % (rel, MAX_DATA_FILE_BYTES)
+            )
             continue
         with open(full, "rb") as fh:
             data = fh.read()
-        if not _is_int(entry.get("bytes")) or entry["bytes"] != len(data):
+        if entry["bytes"] != len(data):
             reasons.append(
                 "manifest file %r size %r != on-disk %d" % (rel, entry.get("bytes"), len(data))
             )
