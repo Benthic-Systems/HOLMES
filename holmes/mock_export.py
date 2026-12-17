@@ -24,7 +24,12 @@ Fail-closed rules (contract sections 3-8):
 * a CE inventory is refused until a CE Phase 0 exists (equip records are
   all-U placeholders or absent);
 * every file listed in the manifest is verified on disk by size and
-  SHA-256 before it is read.
+  SHA-256 before it is read;
+* each file is read exactly ONCE: the bytes that are hashed against the
+  manifest are the bytes that are parsed, so there is no check-then-re-read
+  window. A residual path race between the containment check and the single
+  ``open`` remains (no ``O_NOFOLLOW`` on Windows) and is recorded as a
+  limitation.
 
 No performance, FPS, gauge or A-vs-B claim is made here.
 """
@@ -62,6 +67,10 @@ MAX_DATA_FILE_BYTES = 64 * 1024 * 1024
 MAX_LINE_BYTES = 1024 * 1024
 MAX_MANIFEST_FILES = 10000
 MAX_JSONL_RECORDS = 100000
+
+# Files whose bytes are parsed by HOLMES; they are hashed and parsed from the
+# SAME single read.
+CONSUMED_FILES = ("servants.jsonl", "equips.jsonl")
 
 
 class ExportNotVerified(Exception):
@@ -483,7 +492,66 @@ def _read_jsonl(path, reasons, required):
     return records
 
 
-def _verify_files(root, manifest, reasons):
+def _read_bounded_file(root, rel, reasons, required):
+    """Read one export file ONCE with path and resource checks.
+
+    Returns the bytes, or None on refusal/absence. Bounds are applied to the
+    open handle (fstat) and to the read itself, so a file that grows after the
+    check cannot exhaust memory.
+    """
+    full_path = os.path.join(root, *rel.replace("\\", "/").split("/"))
+    if not required and not os.path.lexists(full_path):
+        return None
+    full, reason = _resolve_inside_root(root, rel)
+    if reason is not None:
+        reasons.append(reason)
+        return None
+    try:
+        with open(full, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            if size > MAX_DATA_FILE_BYTES:
+                reasons.append("%s exceeds the declared %d-byte limit" % (rel, MAX_DATA_FILE_BYTES))
+                return None
+            data = fh.read(MAX_DATA_FILE_BYTES + 1)
+    except OSError as exc:
+        reasons.append("%s is unreadable: %s" % (rel, exc))
+        return None
+    if len(data) > MAX_DATA_FILE_BYTES:
+        reasons.append(
+            "%s grew past the declared %d-byte limit while reading" % (rel, MAX_DATA_FILE_BYTES)
+        )
+        return None
+    return data
+
+
+def _parse_jsonl(name, data, reasons):
+    """Parse already-read JSONL bytes. Never re-reads the file."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        reasons.append("%s is not valid UTF-8: %s" % (name, exc))
+        return []
+    records = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if len(line) > MAX_LINE_BYTES:
+            reasons.append(
+                "%s has a line over the declared %d-character limit" % (name, MAX_LINE_BYTES)
+            )
+            return []
+        if len(records) >= MAX_JSONL_RECORDS:
+            reasons.append("%s has more than the declared %d records" % (name, MAX_JSONL_RECORDS))
+            return []
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            records.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            reasons.append("%s line %d is not JSON: %s" % (name, lineno, exc))
+    return records
+
+
+def _verify_files(root, manifest, file_bytes, reasons):
     entries = manifest.get("files") or []
     if len(entries) > MAX_MANIFEST_FILES:
         reasons.append(
@@ -504,18 +572,13 @@ def _verify_files(root, manifest, reasons):
                 % (rel, declared)
             )
             continue
-        full, reason = _resolve_inside_root(root, rel)
-        if reason is not None:
-            reasons.append(reason)
-            continue
-        if os.path.getsize(full) > MAX_DATA_FILE_BYTES:
-            reasons.append(
-                "manifest file %r exceeds the declared %d-byte limit"
-                % (rel, MAX_DATA_FILE_BYTES)
-            )
-            continue
-        with open(full, "rb") as fh:
-            data = fh.read()
+        data = file_bytes.get(rel)
+        if data is None:
+            data = _read_bounded_file(root, rel, reasons, required=True)
+            if data is None:
+                continue
+            if rel in CONSUMED_FILES:
+                file_bytes[rel] = data
         if entry["bytes"] != len(data):
             reasons.append(
                 "manifest file %r size %r != on-disk %d" % (rel, entry.get("bytes"), len(data))
@@ -531,14 +594,34 @@ def load_export_dir(path):
     Reads manifest.json, servants.jsonl and an optional equips.jsonl, verifies
     every manifest file entry by size and SHA-256, then applies the same shape
     checks as ``validate_export``. Any problem raises ExportNotVerified.
+
+    Each file is read exactly ONCE: the same bytes that are hashed against the
+    manifest are the bytes that are parsed, so there is no check-then-re-read
+    window. A residual path race between the symlink/containment check and the
+    single ``open`` remains and is recorded as a limitation (no O_NOFOLLOW on
+    Windows).
     """
     reasons = []
     root = os.path.abspath(path)
     manifest = _read_manifest(root, reasons)
-    servants = _read_jsonl(os.path.join(root, "servants.jsonl"), reasons, required=True)
-    equips = _read_jsonl(os.path.join(root, "equips.jsonl"), reasons, required=False)
+
+    # Read every manifest-listed file once and keep the consumed bytes.
+    file_bytes = {}
     if isinstance(manifest, dict):
-        _verify_files(root, manifest, reasons)
+        _verify_files(root, manifest, file_bytes, reasons)
+
+    servants_bytes = file_bytes.get("servants.jsonl")
+    if servants_bytes is None:
+        servants_bytes = _read_bounded_file(root, "servants.jsonl", reasons, required=True)
+    equips_bytes = file_bytes.get("equips.jsonl")
+    if equips_bytes is None:
+        equips_bytes = _read_bounded_file(root, "equips.jsonl", reasons, required=False)
+        if equips_bytes:
+            reasons.append("equips.jsonl is present but not verified in the manifest")
+
+    servants = _parse_jsonl("servants.jsonl", servants_bytes or b"", reasons)
+    equips = _parse_jsonl("equips.jsonl", equips_bytes or b"", reasons)
+
     export = None
     try:
         export = validate_export(manifest, servants, equips)

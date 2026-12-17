@@ -37,6 +37,18 @@ def _add_file_entry(root, path, data=b""):
     _save_manifest(root, manifest)
 
 
+def _patch_manifest_file(root, name):
+    """Keep the manifest entry for ``name`` consistent with on-disk bytes."""
+    manifest = _load_manifest(root)
+    with open(os.path.join(root, name), "rb") as fh:
+        data = fh.read()
+    for entry in manifest["files"]:
+        if entry.get("path") == name:
+            entry["bytes"] = len(data)
+            entry["sha256"] = hashlib.sha256(data).hexdigest().upper()
+    _save_manifest(root, manifest)
+
+
 def _refusal_reasons(test_case, root):
     with test_case.assertRaises(mock_export.ExportNotVerified) as ctx:
         mock_export.load_export_dir(root)
@@ -165,7 +177,7 @@ class TestFixedFileBoundaries(unittest.TestCase):
             os.remove(os.path.join(root, "servants.jsonl"))
             _symlink_or_skip(self, target, os.path.join(root, "servants.jsonl"))
             reasons = _refusal_reasons(self, root)
-        self.assertIn("servants.jsonl is a symlink", reasons)
+        self.assertIn("'servants.jsonl' is a symlink", reasons)
 
     def test_manifest_symlink_refused(self):
         with tempfile.TemporaryDirectory() as root:
@@ -182,7 +194,7 @@ class TestFixedFileBoundaries(unittest.TestCase):
             os.remove(os.path.join(root, "servants.jsonl"))
             os.makedirs(os.path.join(root, "servants.jsonl"))
             reasons = _refusal_reasons(self, root)
-        self.assertIn("servants.jsonl is missing", reasons)
+        self.assertIn("missing on disk: servants.jsonl", reasons)
 
     def test_manifest_replaced_by_directory_refused(self):
         with tempfile.TemporaryDirectory() as root:
@@ -212,7 +224,7 @@ class TestSymlinkRefusalWithMockedFilesystem(unittest.TestCase):
             synthetic_bundle.build_bundle(root)
             with _patch_islink_only(os.path.join(root, "servants.jsonl")):
                 reasons = _refusal_reasons(self, root)
-        self.assertIn("servants.jsonl is a symlink", reasons)
+        self.assertIn("'servants.jsonl' is a symlink", reasons)
 
     def test_manifest_entry_symlink_refused(self):
         with tempfile.TemporaryDirectory() as root:
@@ -231,6 +243,45 @@ class TestSymlinkRefusalWithMockedFilesystem(unittest.TestCase):
             ):
                 reasons = _refusal_reasons(self, root)
         self.assertIn("resolves outside the export directory", reasons)
+
+
+class TestReadConsistency(unittest.TestCase):
+    """The bytes that are hashed are the bytes that are parsed (one read).
+
+    Each file is read exactly once, so a file that changes after the read
+    cannot produce a verified-hash/parsed-bytes mismatch.
+    """
+
+    def test_parsed_bytes_are_the_verified_bytes(self):
+        with tempfile.TemporaryDirectory() as root:
+            synthetic_bundle.build_bundle(root)
+            real = mock_export._read_bounded_file
+            mutated = []
+
+            def fake(root_path, rel, reasons, required):
+                data = real(root_path, rel, reasons, required)
+                if rel == "servants.jsonl" and not mutated:
+                    mutated.append(rel)
+                    # Change the file AFTER it was read: a second read for
+                    # verification or parsing would now see broken JSON.
+                    with open(os.path.join(root_path, rel), "ab") as fh:
+                        fh.write(b"\n{broken\n")
+                return data
+
+            with mock.patch.object(mock_export, "_read_bounded_file", side_effect=fake):
+                export = mock_export.load_export_dir(root)
+        self.assertEqual(mutated, ["servants.jsonl"])
+        self.assertEqual(len(export.servants), 2)
+
+    def test_invalid_utf8_records_refused_without_crashing(self):
+        with tempfile.TemporaryDirectory() as root:
+            synthetic_bundle.build_bundle(root)
+            path = os.path.join(root, "servants.jsonl")
+            with open(path, "wb") as fh:
+                fh.write(b"\xff\xfe{}\n")
+            _patch_manifest_file(root, "servants.jsonl")
+            reasons = _refusal_reasons(self, root)
+        self.assertIn("not valid UTF-8", reasons)
 
 
 class TestResourceLimits(unittest.TestCase):
