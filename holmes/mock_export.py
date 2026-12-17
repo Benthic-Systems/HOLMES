@@ -52,7 +52,7 @@ IDENTITY_FIELDS = ("atlas_id", "collection_no", "class_name", "rarity", "attribu
 U_FIELDS = ("np_level", "fou_atk", "fou_hp", "atk_displayed", "hp_displayed", "bond")
 PLACEHOLDER_EQUIP_FIELDS = ("atlas_id", "level", "mlb", "atk", "hp", "effect", "equipped_by")
 
-_HEX64 = re.compile(r"^[0-9A-Fa-f]{64}$")
+_HEX64 = re.compile(r"[0-9A-Fa-f]{64}")
 
 
 class ExportNotVerified(Exception):
@@ -79,7 +79,25 @@ class VerifiedExport:
 
 
 def _is_hex64(value):
-    return isinstance(value, str) and bool(_HEX64.match(value))
+    return isinstance(value, str) and _HEX64.fullmatch(value) is not None
+
+
+def _is_int(value):
+    """Strict integer: JSON booleans are not counts or IDs."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _object(parent, key, reasons):
+    """Fetch a nested object, recording a refusal instead of crashing."""
+    value = parent.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        reasons.append(
+            "manifest %s must be an object, got %s" % (key, type(value).__name__)
+        )
+        return {}
+    return value
 
 
 def _non_empty_str(value):
@@ -104,29 +122,34 @@ def _check_manifest(manifest, reasons):
         reasons.append("manifest must declare account_id_recorded: false")
     if not _non_empty_str(manifest.get("run_id")):
         reasons.append("manifest run_id is missing or empty")
-    guest = manifest.get("guest") or {}
+    guest = _object(manifest, "guest", reasons)
     for key in ("fingerprint", "kernel", "display"):
         if not _non_empty_str(guest.get(key)):
             reasons.append("manifest guest.%s is missing or empty" % key)
-    fgo = manifest.get("fgo_version") or {}
+    fgo = _object(manifest, "fgo_version", reasons)
     if not _non_empty_str(fgo.get("version_name")):
         reasons.append("manifest fgo_version.version_name is missing or empty")
-    if not isinstance(fgo.get("version_code"), int):
+    if not _is_int(fgo.get("version_code")):
         reasons.append("manifest fgo_version.version_code must be an integer")
-    atlas = manifest.get("atlas_snapshot") or {}
+    atlas = _object(manifest, "atlas_snapshot", reasons)
     if not _non_empty_str(atlas.get("snapshot_hash")):
         reasons.append("manifest atlas_snapshot.snapshot_hash is missing or empty")
-    if not isinstance(atlas.get("data_ver"), int):
+    if not _is_int(atlas.get("data_ver")):
         reasons.append("manifest atlas_snapshot.data_ver must be an integer")
 
-    gate = manifest.get("identity_gate") or {}
+    gate = _object(manifest, "identity_gate", reasons)
     if not _non_empty_str(gate.get("report_path")):
         reasons.append("identity_gate.report_path is missing or empty")
     if not _is_hex64(gate.get("report_sha256")):
         reasons.append("identity_gate.report_sha256 must be a 64-hex SHA-256")
     if not _is_hex64(gate.get("constants_sha256")):
         reasons.append("identity_gate.constants_sha256 must be a 64-hex SHA-256")
-    verdicts = gate.get("verdicts") or {}
+    verdicts = gate.get("verdicts")
+    if verdicts is None:
+        verdicts = {}
+    elif not isinstance(verdicts, dict):
+        reasons.append("identity_gate.verdicts must be an object")
+        verdicts = {}
 
     waived = []
     for gate_id in REQUIRED_GATES:
@@ -161,7 +184,7 @@ def _check_parked(parked, reasons):
             if not _non_empty_str(entry.get(key)):
                 reasons.append("parked entry %d lacks a non-empty %r" % (index, key))
         if entry.get("atlas_id") is not None:
-            if not isinstance(entry["atlas_id"], int):
+            if not _is_int(entry["atlas_id"]):
                 reasons.append("parked entry %d atlas_id is not an integer" % index)
             else:
                 parked_ids.add(entry["atlas_id"])
@@ -189,20 +212,23 @@ def _check_files(manifest, reasons):
             continue
         seen.add(path)
         by_path[path] = entry
-        if not isinstance(entry.get("bytes"), int) or entry["bytes"] < 0:
+        if not _is_int(entry.get("bytes")) or entry["bytes"] < 0:
             reasons.append("manifest file %r has no valid byte size" % path)
         if not _is_hex64(entry.get("sha256")):
             reasons.append("manifest file %r has no 64-hex SHA-256" % path)
     if "servants.jsonl" not in by_path:
         reasons.append("manifest does not list the consumed servants.jsonl")
-    gate = manifest.get("identity_gate") or {}
-    report_path = gate.get("report_path")
-    if _non_empty_str(report_path):
-        entry = by_path.get(report_path)
-        if entry is None:
-            reasons.append("gate report %r is not listed in manifest files" % report_path)
-        elif entry.get("sha256") != gate.get("report_sha256"):
-            reasons.append("gate report %r SHA-256 does not match identity_gate.report_sha256" % report_path)
+    gate = manifest.get("identity_gate")
+    if isinstance(gate, dict):
+        report_path = gate.get("report_path")
+        if _non_empty_str(report_path):
+            entry = by_path.get(report_path)
+            if entry is None:
+                reasons.append("gate report %r is not listed in manifest files" % report_path)
+            elif entry.get("sha256") != gate.get("report_sha256"):
+                reasons.append(
+                    "gate report %r SHA-256 does not match identity_gate.report_sha256" % report_path
+                )
 
 
 def _check_servant(record, index, parked_ids, waived, reasons):
@@ -249,36 +275,36 @@ def _check_servant(record, index, parked_ids, waived, reasons):
             reasons.append("%s source.captured_at is missing or empty" % where)
 
     atlas_id = record.get("atlas_id")
-    if not isinstance(atlas_id, int):
-        reasons.append("%s atlas_id must be an integer" % where)
-    if not isinstance(record.get("collection_no"), int):
-        reasons.append("%s collection_no must be an integer (kept separate from atlas_id)" % where)
+    if not _is_int(atlas_id) or atlas_id <= 0:
+        reasons.append("%s atlas_id must be a positive integer" % where)
+    if not _is_int(record.get("collection_no")) or record["collection_no"] <= 0:
+        reasons.append("%s collection_no must be a positive integer (kept separate from atlas_id)" % where)
     rarity = record.get("rarity")
-    if not isinstance(rarity, int) or not 0 <= rarity <= 5:
+    if not _is_int(rarity) or not 0 <= rarity <= 5:
         reasons.append("%s rarity must be an integer 0..5" % where)
     level = record.get("level")
-    if not isinstance(level, int) or level < 1:
+    if not _is_int(level) or level < 1:
         reasons.append("%s level must be an integer >= 1" % where)
     cards = record.get("cards")
     if (
         not isinstance(cards, (list, tuple))
         or len(cards) != 5
-        or any(card not in CARD_TYPES for card in cards)
+        or any(not isinstance(card, str) or card not in CARD_TYPES for card in cards)
     ):
         reasons.append("%s cards must be five values from %s" % (where, sorted(CARD_TYPES)))
     skills = record.get("skill_levels")
     if (
         not isinstance(skills, (list, tuple))
         or len(skills) != 3
-        or any(not isinstance(level_, int) or level_ < 0 for level_ in skills)
+        or any(not _is_int(level_) or level_ < 0 for level_ in skills)
     ):
         reasons.append("%s skill_levels must be three integers >= 0" % where)
-    if isinstance(atlas_id, int) and atlas_id in parked_ids:
+    if _is_int(atlas_id) and atlas_id in parked_ids:
         reasons.append(
             "%s accepts atlas_id %s which the manifest lists as parked: park is not pass"
             % (where, atlas_id)
         )
-    return atlas_id if isinstance(atlas_id, int) else None
+    return atlas_id if _is_int(atlas_id) else None
 
 
 def _check_equips(records, reasons):
@@ -287,7 +313,10 @@ def _check_equips(records, reasons):
         if not isinstance(record, dict):
             reasons.append("%s is not an object" % where)
             continue
-        status = record.get("field_status") or {}
+        status = record.get("field_status")
+        if not isinstance(status, dict):
+            reasons.append("%s field_status must be an object" % where)
+            status = {}
         for key in PLACEHOLDER_EQUIP_FIELDS:
             if key not in record:
                 reasons.append("%s is missing field %r" % (where, key))
@@ -386,7 +415,7 @@ def _verify_files(root, manifest, reasons):
             continue
         with open(full, "rb") as fh:
             data = fh.read()
-        if entry.get("bytes") != len(data):
+        if not _is_int(entry.get("bytes")) or entry["bytes"] != len(data):
             reasons.append(
                 "manifest file %r size %r != on-disk %d" % (rel, entry.get("bytes"), len(data))
             )

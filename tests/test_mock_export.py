@@ -116,6 +116,33 @@ def _equip_placeholder():
     }
 
 
+def _write_export_dir(root):
+    """Write a minimal valid synthetic export to disk and return its manifest."""
+    servants_bytes = (json.dumps(_servant(), sort_keys=True) + "\n").encode("utf-8")
+    gate_bytes = b"SYNTHETIC gate report: A1-A6 PASS\n"
+    with open(os.path.join(root, "servants.jsonl"), "wb") as fh:
+        fh.write(servants_bytes)
+    with open(os.path.join(root, "gate-report.txt"), "wb") as fh:
+        fh.write(gate_bytes)
+    manifest = _manifest()
+    manifest["identity_gate"]["report_sha256"] = hashlib.sha256(gate_bytes).hexdigest().upper()
+    manifest["files"] = [
+        {
+            "path": "servants.jsonl",
+            "bytes": len(servants_bytes),
+            "sha256": hashlib.sha256(servants_bytes).hexdigest().upper(),
+        },
+        {
+            "path": "gate-report.txt",
+            "bytes": len(gate_bytes),
+            "sha256": hashlib.sha256(gate_bytes).hexdigest().upper(),
+        },
+    ]
+    with open(os.path.join(root, "manifest.json"), "w", encoding="utf-8") as fh:
+        json.dump(manifest, fh)
+    return manifest
+
+
 class TestMockExportAccepts(unittest.TestCase):
     def test_verified_shaped_synthetic_export_is_accepted(self):
         export = mock_export.validate_export(_manifest(), [_servant()], [])
@@ -269,41 +296,16 @@ class TestMockExportRefuses(unittest.TestCase):
 
 
 class TestMockExportLoader(unittest.TestCase):
-    def _write_export(self, root):
-        servants_bytes = (json.dumps(_servant(), sort_keys=True) + "\n").encode("utf-8")
-        gate_bytes = b"SYNTHETIC gate report: A1-A6 PASS\n"
-        with open(os.path.join(root, "servants.jsonl"), "wb") as fh:
-            fh.write(servants_bytes)
-        with open(os.path.join(root, "gate-report.txt"), "wb") as fh:
-            fh.write(gate_bytes)
-        manifest = _manifest()
-        manifest["identity_gate"]["report_sha256"] = hashlib.sha256(gate_bytes).hexdigest().upper()
-        manifest["files"] = [
-            {
-                "path": "servants.jsonl",
-                "bytes": len(servants_bytes),
-                "sha256": hashlib.sha256(servants_bytes).hexdigest().upper(),
-            },
-            {
-                "path": "gate-report.txt",
-                "bytes": len(gate_bytes),
-                "sha256": hashlib.sha256(gate_bytes).hexdigest().upper(),
-            },
-        ]
-        with open(os.path.join(root, "manifest.json"), "w", encoding="utf-8") as fh:
-            json.dump(manifest, fh)
-        return manifest
-
     def test_verified_synthetic_directory_loads(self):
         with tempfile.TemporaryDirectory() as root:
-            self._write_export(root)
+            _write_export_dir(root)
             export = mock_export.load_export_dir(root)
             self.assertEqual(len(export.servants), 1)
             self.assertFalse(export.is_real_integration())
 
     def test_tampered_file_refused(self):
         with tempfile.TemporaryDirectory() as root:
-            self._write_export(root)
+            _write_export_dir(root)
             with open(os.path.join(root, "servants.jsonl"), "ab") as fh:
                 fh.write(b" ")
             with self.assertRaises(mock_export.ExportNotVerified) as ctx:
@@ -314,7 +316,7 @@ class TestMockExportLoader(unittest.TestCase):
 
     def test_missing_listed_file_refused(self):
         with tempfile.TemporaryDirectory() as root:
-            self._write_export(root)
+            _write_export_dir(root)
             os.remove(os.path.join(root, "gate-report.txt"))
             with self.assertRaises(mock_export.ExportNotVerified) as ctx:
                 mock_export.load_export_dir(root)
@@ -322,7 +324,7 @@ class TestMockExportLoader(unittest.TestCase):
 
     def test_manifest_path_traversal_refused(self):
         with tempfile.TemporaryDirectory() as root:
-            manifest = self._write_export(root)
+            manifest = _write_export_dir(root)
             manifest["files"].append({"path": "../outside.txt", "bytes": 0, "sha256": HEX_C})
             with open(os.path.join(root, "manifest.json"), "w", encoding="utf-8") as fh:
                 json.dump(manifest, fh)
@@ -331,6 +333,157 @@ class TestMockExportLoader(unittest.TestCase):
             self.assertTrue(
                 any("not a safe relative path" in reason for reason in ctx.exception.reasons)
             )
+
+
+class TestMockExportMalformedInputs(unittest.TestCase):
+    """Regression tests for crashes found by deterministic mutation."""
+
+    def test_non_object_nested_manifest_fields_refused(self):
+        for key in ("guest", "fgo_version", "atlas_snapshot", "identity_gate"):
+            manifest = _manifest(**{key: "not-an-object"})
+            with self.assertRaises(mock_export.ExportNotVerified):
+                mock_export.validate_export(manifest, [_servant()])
+
+    def test_non_object_verdicts_refused(self):
+        manifest = _manifest()
+        manifest["identity_gate"]["verdicts"] = ["PASS"]
+        with self.assertRaises(mock_export.ExportNotVerified):
+            mock_export.validate_export(manifest, [_servant()])
+
+    def test_unhashable_card_value_refused(self):
+        record = _servant(cards=["arts", ["buster"], "arts", "quick", "quick"])
+        with self.assertRaises(mock_export.ExportNotVerified):
+            mock_export.validate_export(_manifest(), [record])
+
+    def test_equip_field_status_must_be_an_object(self):
+        equip = _equip_placeholder()
+        equip["field_status"] = "U"
+        with self.assertRaises(mock_export.ExportNotVerified):
+            mock_export.validate_export(_manifest(), [_servant()], [equip])
+
+    def test_sha256_with_trailing_newline_refused(self):
+        bad = HEX_A + "\n"
+        manifest = _manifest()
+        manifest["identity_gate"]["report_sha256"] = bad
+        manifest["files"] = [
+            {"path": "servants.jsonl", "bytes": 0, "sha256": HEX_C},
+            {"path": "gate-report.txt", "bytes": 0, "sha256": bad},
+        ]
+        with self.assertRaises(mock_export.ExportNotVerified) as ctx:
+            mock_export.validate_export(manifest, [_servant()])
+        self.assertTrue(any("report_sha256" in r for r in ctx.exception.reasons))
+
+    def test_booleans_are_not_integers(self):
+        for overrides in (
+            {"rarity": True},
+            {"level": True},
+            {"atlas_id": True},
+            {"collection_no": True},
+        ):
+            with self.assertRaises(mock_export.ExportNotVerified):
+                mock_export.validate_export(_manifest(), [_servant(**overrides)])
+        for path in (("fgo_version", "version_code"), ("atlas_snapshot", "data_ver")):
+            manifest = _manifest()
+            manifest[path[0]][path[1]] = True
+            with self.assertRaises(mock_export.ExportNotVerified):
+                mock_export.validate_export(manifest, [_servant()])
+
+    def test_non_positive_ids_refused(self):
+        for overrides in (
+            {"atlas_id": -5},
+            {"atlas_id": 0},
+            {"collection_no": 0},
+            {"collection_no": -1},
+        ):
+            with self.assertRaises(mock_export.ExportNotVerified):
+                mock_export.validate_export(_manifest(), [_servant(**overrides)])
+
+
+BAD_VALUES = (None, "x", [], ["x"], {}, 0, -1, True, 1.5, "A" * 64 + "\n")
+
+
+class TestMockExportMutationInvariant(unittest.TestCase):
+    """Deterministic fuzz invariant: malformed input is refused, never crashes."""
+
+    def _must_not_crash(self, manifest, servants, equips=()):
+        try:
+            mock_export.validate_export(manifest, servants, equips)
+        except mock_export.ExportNotVerified:
+            pass  # the only allowed failure mode
+
+    def test_manifest_field_mutations_never_crash(self):
+        keys = (
+            "synthetic",
+            "schema_version",
+            "run_id",
+            "account_id_recorded",
+            "guest",
+            "fgo_version",
+            "atlas_snapshot",
+            "identity_gate",
+            "owner_waiver",
+            "files",
+            "parked",
+        )
+        for key in keys:
+            for bad in BAD_VALUES:
+                manifest = _manifest()
+                manifest[key] = bad
+                self._must_not_crash(manifest, [_servant()])
+
+    def test_servant_field_mutations_never_crash(self):
+        for key in list(_servant()):
+            for bad in BAD_VALUES:
+                record = _servant()
+                record[key] = bad
+                self._must_not_crash(_manifest(), [record])
+
+    def test_nested_gate_mutations_never_crash(self):
+        for key in ("report_path", "report_sha256", "constants_sha256", "verdicts"):
+            for bad in BAD_VALUES:
+                manifest = _manifest()
+                manifest["identity_gate"][key] = bad
+                self._must_not_crash(manifest, [_servant()])
+
+    def test_equip_field_mutations_never_crash(self):
+        for key in list(_equip_placeholder()):
+            for bad in BAD_VALUES:
+                equip = _equip_placeholder()
+                equip[key] = bad
+                self._must_not_crash(_manifest(), [_servant()], [equip])
+
+    def test_loader_file_entry_mutations_never_crash(self):
+        for key in ("path", "bytes", "sha256"):
+            for bad in BAD_VALUES:
+                with tempfile.TemporaryDirectory() as root:
+                    manifest = _write_export_dir(root)
+                    manifest["files"][0][key] = bad
+                    with open(os.path.join(root, "manifest.json"), "w", encoding="utf-8") as fh:
+                        json.dump(manifest, fh)
+                    try:
+                        mock_export.load_export_dir(root)
+                    except mock_export.ExportNotVerified:
+                        pass
+
+    def test_loader_malformed_jsonl_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            _write_export_dir(root)
+            with open(os.path.join(root, "servants.jsonl"), "w", encoding="utf-8") as fh:
+                fh.write("{not json}\n")
+            with self.assertRaises(mock_export.ExportNotVerified):
+                mock_export.load_export_dir(root)
+
+    def test_loader_non_object_manifest_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "manifest.json"), "w", encoding="utf-8") as fh:
+                json.dump([], fh)
+            with self.assertRaises(mock_export.ExportNotVerified):
+                mock_export.load_export_dir(root)
+
+    def test_loader_missing_directory_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            with self.assertRaises(mock_export.ExportNotVerified):
+                mock_export.load_export_dir(os.path.join(root, "does-not-exist"))
 
 
 if __name__ == "__main__":
