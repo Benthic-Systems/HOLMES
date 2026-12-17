@@ -127,6 +127,26 @@ class TestDamageModel(unittest.TestCase):
         with self.assertRaises(ValueError):
             damage.main_term(self.atlas, party, enemy, 1.0)
 
+    def test_attribute_override_is_ignored_for_a_known_attribute(self):
+        party = _synthetic_party("rider", 12000)
+        enemy = EnemyScenario("K", "saber", "human", "test")
+        self.assertEqual(
+            damage.main_term(self.atlas, party, enemy, 1.0, 0.9),
+            damage.main_term(self.atlas, party, enemy, 1.0),
+        )
+
+    def test_chain_term_uses_mean_atk_of_buster_cards_only(self):
+        # Only the first servant has Buster cards; the mean must be over the
+        # Buster cards (10,000), not over servants (20,000) or all cards.
+        party = [
+            ServantSlot("BUSTER", 1, 10000, 0, "rider", "star", ("buster",) * 5),
+            ServantSlot("ARTS", 2, 20000, 0, "rider", "star", ("arts",) * 5),
+            ServantSlot("QUICK", 3, 30000, 0, "rider", "star", ("quick",) * 5),
+        ]
+        rate = self.atlas.constant("CHAINBONUS_BUSTER_RATE") / 1000.0
+        expected = rate * 3.0 * 10000 * (5.0 / 15.0) ** 3
+        self.assertAlmostEqual(damage.chain_term(self.atlas, party), expected, places=9)
+
     def test_turn_damage_emits_attribute_band_only_when_unknown(self):
         party = _synthetic_party("rider", 12000)
         known = damage.turn_damage(self.atlas, party, EnemyScenario("K", "saber", "human", "t"))

@@ -142,6 +142,27 @@ class TestO1OnFrozenData(unittest.TestCase):
         chain_share = sum(row["chain_term_share"] for row in result.per_servant)
         self.assertAlmostEqual(chain_share, result.o1["chain_term"], places=1)
 
+    def test_per_servant_marks_unknown_attribute_as_band(self):
+        party = self._party(["Nemo", "Nemo Santa", "Nemo Noah"])
+        unknown = score_composition(
+            "C@U", party, EnemyScenario("U", "berserker", None, "test"), self.atlas
+        )
+        for row in unknown.per_servant:
+            self.assertEqual(row["attribute_vs_enemy"], "band")
+            self.assertEqual(
+                row["triangle_vs_enemy"],
+                self.atlas.class_relation(row["class_name"], "berserker") / 1000.0,
+            )
+        known = score_composition(
+            "C@K", party, EnemyScenario("K", "berserker", "human", "test"), self.atlas
+        )
+        for row in known.per_servant:
+            self.assertIsInstance(row["attribute_vs_enemy"], float)
+            self.assertEqual(
+                row["attribute_vs_enemy"],
+                self.atlas.attribute_relation(row["attribute"], "human") / 1000.0,
+            )
+
     def test_rank_orders_by_o1_mean_descending(self):
         party = self._party(["Nemo", "Nemo Santa", "Nemo Noah"])
         other = self._party(["Nemo", "Nemo Santa", "Yamato Takeru"])
