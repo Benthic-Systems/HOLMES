@@ -120,6 +120,16 @@ def _check_manifest(manifest, reasons):
         )
     if manifest.get("account_id_recorded") is not False:
         reasons.append("manifest must declare account_id_recorded: false")
+    if "verified" in manifest and manifest.get("verified") is not True:
+        reasons.append(
+            "manifest declares verified: %r - an unverified export is never accepted"
+            % (manifest.get("verified"),)
+        )
+    if manifest.get("real_export") is True:
+        reasons.append(
+            "manifest claims a real export: this adapter is synthetic-only and no real "
+            "SAINTGRAPH integration exists (Phase 2 remains BLOCKED)"
+        )
     if not _non_empty_str(manifest.get("run_id")):
         reasons.append("manifest run_id is missing or empty")
     guest = _object(manifest, "guest", reasons)

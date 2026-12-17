@@ -417,6 +417,8 @@ class TestMockExportMutationInvariant(unittest.TestCase):
             "schema_version",
             "run_id",
             "account_id_recorded",
+            "verified",
+            "real_export",
             "guest",
             "fgo_version",
             "atlas_snapshot",
