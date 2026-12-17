@@ -23,6 +23,19 @@ def _data_available():
         return False
 
 
+class TestGateConstantsArePredeclared(unittest.TestCase):
+    def test_constants_sha256_is_pinned(self):
+        # The predeclared gate constants are never retuned. A change must be
+        # declared in a new dated record with a new hash, never patched to pass.
+        from holmes.gate import gate_constants_sha256
+
+        self.assertEqual(
+            gate_constants_sha256(),
+            "812124954F67DBF28ED60BBE1616FD89387005DE243B793CE4F0F480A3AF7B39",
+            "gate constants changed: declare the change in a new dated record; never retune",
+        )
+
+
 @unittest.skipUnless(_data_available(), "frozen Atlas snapshot not available on this host")
 class TestGate(unittest.TestCase):
     def test_v1_to_v8_zero_divergence(self):

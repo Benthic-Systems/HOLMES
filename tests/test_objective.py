@@ -5,11 +5,31 @@ import os
 import unittest
 
 from holmes.config import load_config, validate_config
-from holmes.objective import UnsupportedObjective, check_objective, rank, score_composition
-from holmes.model import EnemyScenario
+from holmes.objective import (
+    DECISION_DATE,
+    OBJECTIVE_ID,
+    OBJECTIVE_NAME,
+    UnsupportedObjective,
+    check_objective,
+    rank,
+    score_composition,
+)
+from holmes.model import CompositionResult, EnemyScenario
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.path.join(REPO_ROOT, "config", "example.json")
+
+
+def _composition_result(composition_id, svt_ids, mean, verdict="PASS"):
+    """A minimal CompositionResult for pure ranking tests (no frozen data)."""
+    return CompositionResult(
+        composition_id=composition_id,
+        labels=tuple(str(svt_id) for svt_id in svt_ids),
+        svt_ids=tuple(svt_ids),
+        scenario=EnemyScenario("S", "saber", "human", "test"),
+        verdict=verdict,
+        o1={"mean": mean} if mean is not None else None,
+    )
 
 
 def _data_available():
@@ -33,6 +53,46 @@ class TestObjectiveChoices(unittest.TestCase):
     def test_weights_refused(self):
         with self.assertRaises(UnsupportedObjective):
             check_objective({"objective": "O1", "weights": {"O1": 0.5, "O3": 0.5}})
+
+    def test_objective_metadata_is_the_decided_o1(self):
+        # The objective decision is O1, single objective, no weighted sum.
+        self.assertEqual(OBJECTIVE_ID, "O1")
+        self.assertEqual(OBJECTIVE_NAME, "Expected damage per turn")
+        self.assertEqual(DECISION_DATE, "2026-12-16")
+
+
+class TestRanking(unittest.TestCase):
+    """Spec 4.4 ranking, pure: O1 mean descending, then svtId ascending (SC-5)."""
+
+    def test_tie_break_uses_svtid_ascending(self):
+        high_ids = _composition_result("HIGH-IDS", (405700, 405300, 403700), 100.0)
+        low_ids = _composition_result("LOW-IDS", (403700, 405300, 405700), 100.0)
+        ranked = rank([high_ids, low_ids])
+        self.assertEqual([r.composition_id for r in ranked], ["LOW-IDS", "HIGH-IDS"])
+
+    def test_mean_descending_before_tie_break(self):
+        lower = _composition_result("LOWER", (100,), 1.0)
+        higher = _composition_result("HIGHER", (999,), 2.0)
+        self.assertEqual([r.composition_id for r in rank([lower, higher])], ["HIGHER", "LOWER"])
+
+    def test_unknown_ranks_after_pass(self):
+        unknown = _composition_result("UNKNOWN", (1,), None, verdict="UNKNOWN")
+        passed = _composition_result("PASS", (999,), 1.0)
+        self.assertEqual([r.composition_id for r in rank([unknown, passed])], ["PASS", "UNKNOWN"])
+
+    def test_ranking_is_deterministic(self):
+        results = [
+            _composition_result("A", (403700, 405300, 405700), 10.0),
+            _composition_result("B", (105900, 405300, 403700), 10.0),
+            _composition_result("C", (405700, 403700, 405300), 20.0),
+            _composition_result("D", (1,), None, verdict="UNKNOWN"),
+        ]
+        first = [r.composition_id for r in rank(results)]
+        second = [r.composition_id for r in rank(list(reversed(results)))]
+        self.assertEqual(first, second)
+        # C has the higher mean; A and B tie at 10.0 and are ordered by the
+        # svtId tuple ascending (B starts with 105900 < A's 403700); D is UNKNOWN.
+        self.assertEqual(first, ["C", "B", "A", "D"])
 
 
 @unittest.skipUnless(_data_available(), "frozen Atlas snapshot not available on this host")
@@ -67,6 +127,7 @@ class TestO1OnFrozenData(unittest.TestCase):
         second = score_composition("C@S", party, scenario, self.atlas).as_dict()
         self.assertEqual(json.dumps(first, sort_keys=True), json.dumps(second, sort_keys=True))
         self.assertEqual(first["verdict"], "PASS")
+        self.assertIn("O1 computed", first["reason"])
         self.assertEqual(first["objective"], "O1")
         self.assertIsNotNone(first["o1"])
         self.assertEqual(sorted(first["hard_limits"]), ["L-%d" % i for i in range(1, 9)])
@@ -100,6 +161,7 @@ class TestO1OnFrozenData(unittest.TestCase):
         result = score_composition("C@S", party, scenario, self.atlas)
         self.assertEqual(result.verdict, "UNKNOWN")
         self.assertIsNone(result.o1)
+        self.assertIn("required static field absent", result.reason)
 
 
 if __name__ == "__main__":

@@ -37,6 +37,16 @@ class TestHardLimits(unittest.TestCase):
             self.assertIn("status", entry)
             self.assertIn("note", entry)
 
+    def test_every_probe_is_documented_and_unique(self):
+        probes = run_all_probes()
+        limits = [p["limit"] for p in probes]
+        self.assertEqual(len(limits), len(set(limits)))
+        for probe in probes:
+            self.assertIn(probe["limit"], HARD_LIMITS)
+            self.assertTrue(probe["probe"])
+            self.assertTrue(probe["reason"])
+            self.assertIsInstance(probe["request"], dict)
+
 
 if __name__ == "__main__":
     unittest.main()

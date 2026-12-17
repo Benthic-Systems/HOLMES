@@ -6,7 +6,7 @@ import unittest
 from holmes import damage
 from holmes.atlas import AtlasSnapshot
 from holmes.gate import GATE_CONSTANTS, _synthetic_party
-from holmes.model import EnemyScenario
+from holmes.model import EnemyScenario, ServantSlot
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.path.join(REPO_ROOT, "config", "example.json")
@@ -80,6 +80,112 @@ class TestDamageModel(unittest.TestCase):
         party = _synthetic_party("rider", 12000)
         delta = damage.first_card_bonus_sensitivity(self.atlas, party, self.enemy)
         self.assertGreater(delta, 0.0)
+
+    def test_main_term_is_the_exact_marginal_expectation(self):
+        # Independently rebuild the (1/15) * sum over 15 cards * 3 positions
+        # aggregation from the same frozen primitives and compare exactly.
+        party = _synthetic_party("rider", 12000)
+        enemy = EnemyScenario("T", "saber", "human", "test")
+        expected = 0.0
+        for servant, card_type in damage.deck_cards(party):
+            tri = self.atlas.class_relation(servant.class_name, enemy.enemy_class) / 1000.0
+            cls = self.atlas.class_attack_rate(servant.class_name) / 1000.0
+            attr = self.atlas.attribute_relation(servant.attribute, enemy.attribute) / 1000.0
+            for position in (1, 2, 3):
+                entry = self.atlas.card(card_type, position)
+                factor = (entry.get("addAtk", 0) + entry.get("adjustAtk", 0)) / 1000.0
+                expected += servant.atk_displayed * factor * cls * tri * attr * 1.0 * 0.23
+        expected /= 15.0
+        self.assertAlmostEqual(
+            damage.main_term(self.atlas, party, enemy, random_mod=1.0), expected, places=9
+        )
+
+    def test_main_and_chain_scale_linearly_with_atk(self):
+        enemy = EnemyScenario("T", "saber", "human", "test")
+        low = _synthetic_party("rider", 12000)
+        high = _synthetic_party("rider", 24000)
+        self.assertAlmostEqual(
+            damage.main_term(self.atlas, high, enemy, 1.0)
+            / damage.main_term(self.atlas, low, enemy, 1.0),
+            2.0,
+            places=9,
+        )
+        self.assertAlmostEqual(
+            damage.chain_term(self.atlas, high) / damage.chain_term(self.atlas, low),
+            2.0,
+            places=9,
+        )
+
+    def test_main_term_requires_fifteen_cards(self):
+        party = _synthetic_party("rider", 12000)[:2]  # 10 cards
+        with self.assertRaises(ValueError):
+            damage.main_term(self.atlas, party, self.enemy, 1.0, 1.0)
+
+    def test_unknown_attribute_requires_a_declared_band(self):
+        party = _synthetic_party("rider", 12000)
+        enemy = EnemyScenario("U", "saber", None, "test")
+        with self.assertRaises(ValueError):
+            damage.main_term(self.atlas, party, enemy, 1.0)
+
+    def test_turn_damage_emits_attribute_band_only_when_unknown(self):
+        party = _synthetic_party("rider", 12000)
+        known = damage.turn_damage(self.atlas, party, EnemyScenario("K", "saber", "human", "t"))
+        unknown = damage.turn_damage(self.atlas, party, EnemyScenario("U", "saber", None, "t"))
+        # Known attribute: no band applies (the field is [None] by construction).
+        self.assertEqual(known["attribute_band"], [None])
+        self.assertEqual(unknown["attribute_band"], [0.9, 1.0, 1.1])
+        self.assertEqual(unknown["random_band"], [0.9, 1.0, 1.1])
+
+    def test_turn_damage_is_rounding_of_the_declared_terms(self):
+        party = _synthetic_party("rider", 12000)
+        enemy = EnemyScenario("K", "saber", "human", "t")
+        result = damage.turn_damage(self.atlas, party, enemy)
+        chain = damage.chain_term(self.atlas, party)
+        self.assertEqual(result["mean"], round(damage.main_term(self.atlas, party, enemy, 1.0) + chain, 3))
+        self.assertEqual(result["min"], round(damage.main_term(self.atlas, party, enemy, 0.9) + chain, 3))
+        self.assertEqual(result["max"], round(damage.main_term(self.atlas, party, enemy, 1.1) + chain, 3))
+
+    def test_chain_term_is_zero_without_buster_cards(self):
+        party = [
+            ServantSlot(
+                label="NO-BUSTER-%d" % index,
+                svt_id=0,
+                atk_displayed=12000,
+                hp_displayed=0,
+                class_name="rider",
+                attribute="star",
+                cards=("arts", "arts", "arts", "quick", "quick"),
+            )
+            for index in range(3)
+        ]
+        self.assertEqual(damage.chain_term(self.atlas, party), 0.0)
+
+    def test_chain_term_is_the_declared_independent_position_approximation(self):
+        # SC-3: chain = rate * 3 * meanBusterATK * (B/15)^3, NOT the exact
+        # hypergeometric probability of drawing three Buster cards.
+        party = _synthetic_party("rider", 12000)
+        buster_atks = [s.atk_displayed for s in party for t in s.cards if t == "buster"]
+        buster_count = len(buster_atks)
+        mean_buster_atk = sum(buster_atks) / buster_count
+        rate = self.atlas.constant("CHAINBONUS_BUSTER_RATE") / 1000.0
+        expected = rate * 3.0 * mean_buster_atk * (buster_count / 15.0) ** 3
+        self.assertAlmostEqual(damage.chain_term(self.atlas, party), expected, places=9)
+
+    def test_chain_approximation_overestimates_the_exact_shuffle_expectation(self):
+        # SC-3, encoded: for a thirds deck the approximation (B/15)^3 is
+        # larger than the exact without-replacement probability.
+        buster_count = 5
+        approximation = (buster_count / 15.0) ** 3
+        exact = buster_count * (buster_count - 1) * (buster_count - 2) / (15 * 14 * 13)
+        self.assertAlmostEqual(exact, 60.0 / 2730.0, places=12)
+        self.assertGreater(approximation, exact)
+
+    def test_turn_damage_does_not_mutate_the_party(self):
+        party = _synthetic_party("rider", 12000)
+        before = [(s.label, s.svt_id, s.atk_displayed, s.cards) for s in party]
+        damage.turn_damage(self.atlas, party, EnemyScenario("K", "saber", "human", "t"))
+        after = [(s.label, s.svt_id, s.atk_displayed, s.cards) for s in party]
+        self.assertEqual(before, after)
 
 
 if __name__ == "__main__":
