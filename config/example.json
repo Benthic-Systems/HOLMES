@@ -1,8 +1,44 @@
 {
-  "roster_export_path": null,
-  "atlas_snapshot_dir": null,
-  "objective": null,
-  "support_policy": "none",
-  "output_form": null,
-  "consent_offline_only": false
+  "objective": "O1",
+  "weighted_sum": false,
+  "consent_offline_only": true,
+  "roster_path": "E:\\HOLMES\\config\\example_roster.json",
+  "frozen_data": {
+    "atlas_constants_dir": "E:\\digitalis\\part2\\evidence\\zerosail-rate-isolation\\class-system-20261216T080159Z",
+    "servant_nice_dir": "E:\\digitalis\\part2\\evidence\\zerosail-rate-isolation\\frontline-np-20261216T084101Z\\servant-nice",
+    "quest_nice_dir": "E:\\digitalis\\part2\\evidence\\zerosail-rate-isolation\\atlas-lookup-20261216T065917Z",
+    "ce_dir": "E:\\digitalis\\part2\\evidence\\zerosail-rate-isolation\\craft-essence-20261216T083126Z",
+    "mechanics_facts_tsv": "E:\\digitalis\\part2\\evidence\\zerosail-rate-isolation\\fgo-mechanics-reference-20261216T045442Z\\facts.tsv"
+  },
+  "parties": [
+    {"id": "LOCKED-FRONT", "servants": ["Nemo", "Nemo Santa", "Nemo Noah"]},
+    {"id": "SWAP-TAKERU", "servants": ["Nemo", "Nemo Santa", "Yamato Takeru"]}
+  ],
+  "scenarios": [
+    {
+      "id": "W3-LANCER",
+      "enemy_class": "lancer",
+      "enemy_attribute": "human",
+      "source": "93000201 phase 1 wave 3 enemy 9930800 (frozen NiceQuest)"
+    },
+    {
+      "id": "W3-BERSERKER",
+      "enemy_class": "berserker",
+      "enemy_attribute": "human",
+      "source": "93000201 phase 1 wave 3 enemy 701000 (frozen NiceQuest)"
+    },
+    {
+      "id": "XG-BERSERKER",
+      "enemy_class": "berserker",
+      "enemy_attribute": "sky",
+      "source": "93000009 phase 1 wave 1 enemy 700100 (frozen NiceQuest)"
+    },
+    {
+      "id": "UNKNOWN-ATTR-BERSERKER",
+      "enemy_class": "berserker",
+      "enemy_attribute": null,
+      "source": "enemy attribute UNKNOWN -> band 0.9/1.0/1.1 (L-5), never guessed"
+    }
+  ],
+  "output_form": null
 }

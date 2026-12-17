@@ -7,12 +7,20 @@ Official name: HOLMES (user decision 2026-12-16). Formerly referred to as
 
 ## Status
 
-SPECIFICATION ONLY. NO REPOSITORY EXISTED BEFORE THIS SKELETON. No
-implementation, no code, no live testing. The design specification drives
-all future implementation.
+SPECIFICATION plus a THIN OFFLINE PHASE 1 CALCULATOR. The package implements
+objective O1 on the frozen example roster with the predeclared validation
+gate V1..V8; there is no general-roster search, no SAINTGRAPH integration and
+no live/device code. Local-only repository: no remote, no push, no PR.
 
 Specification: `E:\digitalis\part2\reports\zerosail-team-comp-calculator-spec-2026-12-16.md`
 (34,363 B, SHA-256 `2EB3859743D48629EC9A00A0056CF622C2FCC1B284F422207FA2CA6EF409D382`).
+
+Objective decision: **O1 - expected damage per turn**, single objective, no
+weighted sum (owner reply "o1", 2026-12-16). Record:
+`docs/decisions/2026-12-16-o1-objective.md`.
+
+Phase 1 evidence: gate V1..V8 PASSED with zero divergence on the frozen
+inputs (see `docs/PHASE1-O1.md` for the verdict table, hashes and limits).
 
 ## What HOLMES is
 
@@ -26,12 +34,15 @@ in-window. Its fixed-slot output must be replayable by MEUNIERE verbatim.
 
 ## What HOLMES is NOT
 
-- Not implemented. No code exists yet beyond this skeleton.
 - Not a driver. It is a planner only.
 - Not part of ZEROSAIL's build, GUI or scored measurements.
 - Not an adaptive optimizer. All intelligence stays OFFLINE.
 - Not an owner of its inputs: SAINTGRAPH owns the read-only roster/CE
   export; Atlas supplies static definitions only.
+- Not a general-roster optimizer yet: Phase 1 scores the declared frozen
+  example compositions only.
+- Not an exact simulator: it emits model expectations and declared bands,
+  never point truth.
 
 ## Hard rules
 
@@ -51,7 +62,7 @@ in-window. Its fixed-slot output must be replayable by MEUNIERE verbatim.
   A-vs-B claim. Gauge is restated only (unchanged): confidence 10% (6-25),
   score 45/100, canonical anim p90 [P1] 60.2 ms, target <= 33.3 ms.
 - Do not describe planned functionality as implemented. Status is
-  specification only until code exists.
+  specification plus the thin Phase 1 calculator until more code exists.
 - One repository, local-only. No remote, no push, no PR until the owner
   authorizes publication. Never rename packages or executables to conform
   to the ecosystem umbrella.
@@ -73,6 +84,20 @@ V1..V8 as defined in the specification (section 6.2). V8 hard-limit
 integrity: for each of L-1..L-8, a probe input requiring an invented value
 must return UNKNOWN/FAIL, never a number.
 
+## Usage
+
+```text
+python -m holmes.cli run  --config config/example.json [--out PATH]
+python -m holmes.cli gate --config config/example.json --out-dir DIR
+python -m unittest discover
+```
+
+`run` computes O1 for every declared composition x enemy scenario and prints
+canonical JSON (byte-identical for identical inputs). `gate` writes the gate
+constants first, runs V1..V8, writes the evidence bundle and prints the
+manifest SHA-256. The frozen input directories are declared in
+`config/example.json`; nothing is fetched.
+
 ## Relationship to other tools
 
 - SAINTGRAPH: read-only roster/CE export (blocked gates G-A..G-H).
@@ -90,15 +115,19 @@ promotion claim is made by this repository.
 ## Layout
 
 ```text
-config/            JSON schema (documentation) and example configs
-docs/              design and build reports
-holmes/            the package (skeleton only)
-tests/             unit and offline tests
+config/            example config and frozen example roster
+docs/              design records (decisions/, PHASE1-O1.md)
+holmes/            the package:
+  atlas.py         frozen Atlas access, hash-pinned, read-only
+  config.py        config loading/validation, offline-only gate
+  damage.py        card-damage engine (frozen damage-model arithmetic)
+  gate.py          validation gate V1..V8 (predeclared constants)
+  hardlimits.py    L-1..L-8 declarations and probes
+  model.py         data model with field status R/D/U
+  objective.py     O1 (single objective, no weighted sum)
+  roster.py        frozen example roster + Atlas join
+  search.py        declared compositions, ranking
+  validate.py      validation entry points
+  cli.py           run / gate commands
+tests/             offline unit tests (no device)
 ```
-
-## Status note
-
-No implementation yet. The next smallest action is defined in the
-specification section 7: the owner picks the objective function (O1..O5) and
-confirms Phase 1 may proceed on frozen/example roster data. Until then this
-repository holds only the skeleton and the specification pointer.
