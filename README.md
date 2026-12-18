@@ -12,6 +12,15 @@ objective O1 on the frozen example roster with the predeclared validation
 gate V1..V8; there is no general-roster search, no SAINTGRAPH integration and
 no live/device code. Local-only repository: no remote, no push, no PR.
 
+The package also carries a SYNTHETIC-ONLY mock export adapter
+(`holmes/mock_export.py`) with contract, smoke, fuzz and boundary tests. It is
+a test double for the Phase 2 integration contract - NOT SAINTGRAPH
+integration, and no real export is claimed verified.
+
+**Phase 2 remains BLOCKED** pending SAINTGRAPH G-A/G-B and CE handling.
+`docs/PHASE2-INTEGRATION-CONTRACT.md` records the export contract; it does not
+unblock Phase 2.
+
 Specification: `E:\digitalis\part2\reports\zerosail-team-comp-calculator-spec-2026-12-16.md`
 (34,363 B, SHA-256 `2EB3859743D48629EC9A00A0056CF622C2FCC1B284F422207FA2CA6EF409D382`).
 
@@ -21,6 +30,8 @@ weighted sum (owner reply "o1", 2026-12-16). Record:
 
 Phase 1 evidence: gate V1..V8 PASSED with zero divergence on the frozen
 inputs (see `docs/PHASE1-O1.md` for the verdict table, hashes and limits).
+Dated corrections to the external specification (SC-1..SC-7) are recorded in
+`docs/SPEC-CORRECTIONS.md`; the spec itself is not edited in place.
 
 ## What HOLMES is
 
@@ -98,6 +109,24 @@ constants first, runs V1..V8, writes the evidence bundle and prints the
 manifest SHA-256. The frozen input directories are declared in
 `config/example.json`; nothing is fetched.
 
+## Offline testing
+
+Standard library only - no dependency installation and no network.
+
+```text
+python -m unittest discover
+```
+
+- Expected skips: the four real-symlink boundary tests when the host cannot
+  create symlinks; portable mocked-filesystem tests cover the same refusal
+  logic.
+- Data-dependent tests need the external frozen Atlas snapshot referenced by
+  absolute paths in `config/example.json`. That snapshot lives OUTSIDE this
+  repository; when it is absent those tests are skipped by design, never
+  failed.
+- The synthetic fixtures are deterministic (`tests/synthetic_bundle.py`); all
+  mock-export fixtures are marked synthetic and are not SAINTGRAPH data.
+
 ## Relationship to other tools
 
 - SAINTGRAPH: read-only roster/CE export (blocked gates G-A..G-H).
@@ -116,18 +145,22 @@ promotion claim is made by this repository.
 
 ```text
 config/            example config and frozen example roster
-docs/              design records (decisions/, PHASE1-O1.md)
+docs/              design records (decisions/, PHASE1-O1.md,
+                   SPEC-CORRECTIONS.md, PHASE2-INTEGRATION-CONTRACT.md)
 holmes/            the package:
   atlas.py         frozen Atlas access, hash-pinned, read-only
   config.py        config loading/validation, offline-only gate
   damage.py        card-damage engine (frozen damage-model arithmetic)
   gate.py          validation gate V1..V8 (predeclared constants)
   hardlimits.py    L-1..L-8 declarations and probes
+  mock_export.py   SYNTHETIC-ONLY mock verified-export adapter (no real
+                   SAINTGRAPH integration; Phase 2 stays BLOCKED)
   model.py         data model with field status R/D/U
   objective.py     O1 (single objective, no weighted sum)
   roster.py        frozen example roster + Atlas join
   search.py        declared compositions, ranking
   validate.py      validation entry points
   cli.py           run / gate commands
-tests/             offline unit tests (no device)
+tests/             offline unit tests (no device); synthetic_bundle.py builds
+                   deterministic synthetic export fixtures
 ```
