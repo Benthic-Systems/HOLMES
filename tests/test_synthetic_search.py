@@ -76,7 +76,7 @@ def _seeded_case(case_index, seed=4312):
             class_name = rng.choice(CLASSES)
             attribute = rng.choice(ATTRIBUTES)
             cards = [rng.choice(CARD_TYPES) for _ in range(5)]
-            entries.append(experiment.make_entry(index, atk, class_name, attribute, cards))
+            entries.append(experiment.make_entry(index + 1, atk, class_name, attribute, cards))
         roster = experiment.make_roster(entries)
     return roster
 
@@ -148,6 +148,99 @@ class TestSyntheticSearchExperiment(unittest.TestCase):
         duplicate = experiment.make_entry(1, 1000, "rider", "sky", ("arts",) * 5)
         with self.assertRaises(experiment.SearchInputError):
             experiment.make_roster([duplicate, duplicate])
+
+    def test_malformed_atk_rejected(self):
+        # None/bool/negative/NaN/inf must be rejected, never scored.
+        for atk in (None, True, False, -1, float("nan"), float("inf"), 1.5):
+            with self.subTest(atk=atk):
+                with self.assertRaises(experiment.SearchInputError):
+                    experiment.make_roster(
+                        [experiment.make_entry(1, atk, "rider", "sky", ("arts",) * 5)]
+                    )
+
+    def test_search_functions_revalidate_bypassed_entries(self):
+        # Even if a caller bypasses make_roster, the search never scores
+        # malformed entries.
+        bad = (experiment.make_entry(1, None, "rider", "sky", ("arts",) * 5),)
+        for function in (experiment.exhaustive_topk, experiment.pruned_topk):
+            with self.subTest(function=function.__name__):
+                with self.assertRaises(experiment.SearchInputError):
+                    function(self.atlas, bad, ENEMY, 1)
+
+    def test_malformed_identity_and_cost_rejected(self):
+        for svt_id in (None, True, 0, -1, 1.5):
+            with self.subTest(svt_id=svt_id):
+                with self.assertRaises(experiment.SearchInputError):
+                    experiment.make_roster(
+                        [experiment.make_entry(svt_id, 1000, "rider", "sky", ("arts",) * 5)]
+                    )
+        for cost in (None, True, -1, 1.5):
+            with self.subTest(cost=cost):
+                with self.assertRaises(experiment.SearchInputError):
+                    experiment.make_roster(
+                        [experiment.make_entry(1, 1000, "rider", "sky", ("arts",) * 5, cost=cost)]
+                    )
+
+    def test_malformed_class_attribute_and_cards_rejected(self):
+        for overrides in (
+            {"class_name": None},
+            {"class_name": ""},
+            {"attribute": None},
+            {"attribute": 5},
+            {"cards": ("arts",) * 4},
+            {"cards": ("arts", "arts", "arts", "arts", "shield")},
+            {"cards": ("arts", "arts", "arts", "arts", 1)},
+        ):
+            fields = {
+                "svt_id": 1,
+                "atk": 1000,
+                "class_name": "rider",
+                "attribute": "sky",
+                "cards": ("arts",) * 5,
+            }
+            fields.update(overrides)
+            with self.subTest(**overrides):
+                with self.assertRaises(experiment.SearchInputError):
+                    experiment.make_roster([experiment.make_entry(**fields)])
+
+    def test_invalid_constraints_rejected(self):
+        for function in (experiment.exhaustive_topk, experiment.pruned_topk):
+            for overrides in (
+                {"k": -1},
+                {"k": "3"},
+                {"max_cost": -1},
+                {"max_cost": True},
+                {"required_class": ""},
+                {"support": "1003"},
+            ):
+                arguments = {"k": 3}
+                arguments.update(overrides)
+                with self.subTest(function=function.__name__, **overrides):
+                    with self.assertRaises(experiment.SearchInputError):
+                        function(self.atlas, self.roster, ENEMY, **arguments)
+
+    def test_non_finite_score_is_rejected_not_ranked(self):
+        class _NanRateAtlas(SyntheticAtlas):
+            def constant(self, name):
+                if name == "ATTACK_RATE":
+                    return float("nan")
+                return super().constant(name)
+
+        with self.assertRaises(experiment.SearchInputError):
+            experiment.exhaustive_topk(_NanRateAtlas(), self.roster, ENEMY, 3)
+
+    def test_negative_rate_disables_pruning_instead_of_mispruning(self):
+        class _NegativeRateAtlas(SyntheticAtlas):
+            def constant(self, name):
+                if name == "ATTACK_RATE":
+                    return -230
+                return super().constant(name)
+
+        atlas = _NegativeRateAtlas()
+        top, _parked = experiment.exhaustive_topk(atlas, self.roster, ENEMY, 3)
+        pruned, _p, stats = experiment.pruned_topk(atlas, self.roster, ENEMY, 3)
+        self.assertFalse(stats["prune_active"])
+        self.assertEqual(pruned, top)
 
     def test_max_cost_constraint_is_respected(self):
         top, _parked, _stats = experiment.pruned_topk(
@@ -284,14 +377,15 @@ class TestSyntheticSearchExperiment(unittest.TestCase):
 
     def test_seeded_regression_for_the_reported_defect_class(self):
         # With the old bound, this seeded case's K=3 pruned list omitted the
-        # true third [1, 5, 7]. The exact reported case-52 numbers came from
-        # an rng call order that is not recorded, so they are not reproduced
-        # here; this is the same defect class from the same seed.
+        # true third [2, 6, 8] (ids are 1-based). The exact reported case-52
+        # numbers came from an rng call order that is not recorded, so they
+        # are not reproduced here; this is the same defect class from the
+        # same seed.
         roster = _seeded_case(125)
         top, _parked = experiment.exhaustive_topk(self.atlas, roster, ENEMY, 3)
         pruned, _p, _s = experiment.pruned_topk(self.atlas, roster, ENEMY, 3)
         self.assertEqual(pruned, top)
-        self.assertIn([1, 5, 7], [row["svt_ids"] for row in pruned])
+        self.assertIn([2, 6, 8], [row["svt_ids"] for row in pruned])
 
     def test_reported_prune_miss_case_is_fixed(self):
         roster = _reported_roster()

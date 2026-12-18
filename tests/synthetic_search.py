@@ -20,6 +20,11 @@ Declared assumptions (none silent):
   blocked.
 - An UNKNOWN enemy attribute, or an identity the synthetic double cannot
   resolve, PARKS the party (score None). It is never guessed.
+- MALFORMED input is REJECTED (SearchInputError): non-strict-integer or
+  non-positive IDs, non-strict-integer or negative ATK, bad cost, non-string
+  class/attribute, invalid card lists, and invalid constraints (k, max_cost,
+  required_class, support). A non-finite O1 score is also rejected, never
+  ranked.
 - top-K ranks SCORED parties by O1 descending, then by svtId tuple ascending;
   parked parties are reported separately, sorted by svtId tuple.
 - The prune uses a STRICT upper-bound test (prune only when
@@ -32,6 +37,7 @@ frozen data are untouched.
 
 from dataclasses import dataclass
 from itertools import combinations
+import math
 
 from holmes import damage
 
@@ -55,7 +61,7 @@ class SyntheticEntry:
 
 def make_entry(svt_id, atk, class_name, attribute, cards, cost=1, label=None):
     return SyntheticEntry(
-        label=label or ("SYN-%d" % svt_id),
+        label=label or ("SYN-%r" % (svt_id,)),
         svt_id=svt_id,
         atk_displayed=atk,
         class_name=class_name,
@@ -65,18 +71,87 @@ def make_entry(svt_id, atk, class_name, attribute, cards, cost=1, label=None):
     )
 
 
-def make_roster(entries):
-    """Validate and order a synthetic roster (fail-closed, ascending svtId)."""
-    roster = tuple(sorted(entries, key=lambda entry: entry.svt_id))
-    ids = [entry.svt_id for entry in roster]
+def _is_int(value):
+    """Strict integer: JSON booleans are not counts or IDs."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _validate_entries(entries):
+    """Validate synthetic roster entries (fail-closed).
+
+    Malformed values are REJECTED (SearchInputError): non-strict-integer or
+    non-positive IDs, non-strict-integer/negative ATK (so None, bool, NaN,
+    infinity and negatives cannot score), bad cost, non-string class or
+    attribute, or a card list that is not five known card types.
+
+    EXPLICITLY UNKNOWN data is a different contract: a well-formed but
+    unknown class/attribute string is accepted and later PARKED by scoring
+    (never guessed).
+    """
+    if not isinstance(entries, (list, tuple)):
+        raise SearchInputError("roster must be a list of entries")
+    for entry in entries:
+        if not isinstance(entry, SyntheticEntry):
+            raise SearchInputError("roster entries must be SyntheticEntry: %r" % (entry,))
+        if not _is_int(entry.svt_id) or entry.svt_id <= 0:
+            raise SearchInputError(
+                "servant id must be a positive integer: %r" % (entry.svt_id,)
+            )
+        if not isinstance(entry.label, str) or not entry.label:
+            raise SearchInputError("servant %d label must be a non-empty string" % entry.svt_id)
+        if not _is_int(entry.atk_displayed) or entry.atk_displayed < 0:
+            raise SearchInputError(
+                "servant %d ATK must be an integer >= 0 (malformed is rejected, "
+                "not treated as UNKNOWN): %r" % (entry.svt_id, entry.atk_displayed)
+            )
+        if not _is_int(entry.cost) or entry.cost < 0:
+            raise SearchInputError(
+                "servant %d cost must be an integer >= 0: %r" % (entry.svt_id, entry.cost)
+            )
+        if not isinstance(entry.class_name, str) or not entry.class_name:
+            raise SearchInputError(
+                "servant %d class must be a non-empty string (an unknown string parks)"
+                % entry.svt_id
+            )
+        if not isinstance(entry.attribute, str) or not entry.attribute:
+            raise SearchInputError(
+                "servant %d attribute must be a non-empty string (an unknown string parks)"
+                % entry.svt_id
+            )
+        if (
+            not isinstance(entry.cards, tuple)
+            or len(entry.cards) != 5
+            or any(card not in ("arts", "buster", "quick") for card in entry.cards)
+        ):
+            raise SearchInputError(
+                "servant %d must have exactly 5 cards among arts/buster/quick: %r"
+                % (entry.svt_id, entry.cards)
+            )
+    ids = [entry.svt_id for entry in entries]
     if len(ids) != len(set(ids)):
         raise SearchInputError("duplicate servant identity in the synthetic roster")
-    for entry in roster:
-        if len(entry.cards) != 5:
-            raise SearchInputError("servant %d must have exactly 5 cards" % entry.svt_id)
-        if entry.cost < 0:
-            raise SearchInputError("servant %d has a negative cost" % entry.svt_id)
-    return roster
+
+
+def make_roster(entries):
+    """Validate and order a synthetic roster (fail-closed, ascending svtId)."""
+    _validate_entries(entries)
+    return tuple(sorted(entries, key=lambda entry: entry.svt_id))
+
+
+def _check_constraints(k, max_cost, required_class, support):
+    """Reject malformed search constraints instead of coercing them."""
+    if not _is_int(k) or k < 0:
+        raise SearchInputError("k must be an integer >= 0: %r" % (k,))
+    if max_cost is not None and (not _is_int(max_cost) or max_cost < 0):
+        raise SearchInputError("max_cost must be an integer >= 0 or None: %r" % (max_cost,))
+    if required_class is not None and (
+        not isinstance(required_class, str) or not required_class
+    ):
+        raise SearchInputError(
+            "required_class must be a non-empty string or None: %r" % (required_class,)
+        )
+    if support is not None and not _is_int(support):
+        raise SearchInputError("support must be an integer identity or None: %r" % (support,))
 
 
 def servant_main(atlas, entry, enemy, random_mod=1.0):
@@ -104,13 +179,23 @@ def servant_main(atlas, entry, enemy, random_mod=1.0):
 
 
 def party_score(atlas, party, enemy):
-    """O1 mean for a party, or None (UNKNOWN / parked) - never a guess."""
+    """O1 mean for a party, or None (UNKNOWN / parked) - never a guess.
+
+    A non-finite score is a data/atlas defect, not an UNKNOWN game field: it
+    is REJECTED (SearchInputError), never ranked.
+    """
     if enemy.attribute is None:
         return None
     try:
-        return damage.main_term(atlas, party, enemy, 1.0) + damage.chain_term(atlas, party)
+        score = damage.main_term(atlas, party, enemy, 1.0) + damage.chain_term(atlas, party)
     except (KeyError, ValueError):
         return None
+    if not math.isfinite(score):
+        raise SearchInputError(
+            "non-finite O1 score for party %r; refusing to rank"
+            % (tuple(entry.svt_id for entry in party),)
+        )
+    return score
 
 
 def chain_upper_bound(atlas, roster):
@@ -185,7 +270,9 @@ def _row(item):
 
 def exhaustive_topk(atlas, roster, enemy, k, max_cost=None, required_class=None, support=None):
     """Reference: score every allowed combination, then rank and take top-K."""
-    if k <= 0:
+    _check_constraints(k, max_cost, required_class, support)
+    _validate_entries(roster)
+    if k == 0:
         return [], []
     scored = []
     parked = []
@@ -204,19 +291,33 @@ def exhaustive_topk(atlas, roster, enemy, k, max_cost=None, required_class=None,
 
 def pruned_topk(atlas, roster, enemy, k, max_cost=None, required_class=None, support=None):
     """Same result as exhaustive_topk, with a safe prefix upper-bound prune."""
+    _check_constraints(k, max_cost, required_class, support)
+    _validate_entries(roster)
     stats = {"combinations": 0, "prefixes_visited": 0, "prefixes_pruned": 0, "prune_active": False}
-    if k <= 0:
+    if k == 0:
         return [], [], stats
     n = len(roster)
-    try:
-        mains = [servant_main(atlas, entry, enemy) for entry in roster]
-        prune_active = enemy.attribute is not None
-    except (KeyError, ValueError):
-        # A candidate the double cannot resolve: no prune, everything is
-        # enumerated and parked by party_score.
-        mains = [0.0] * n
-        prune_active = False
-    chain_bound = _conservative(chain_upper_bound(atlas, roster))
+    mains = [0.0] * n
+    chain_bound = 0.0
+    prune_active = False
+    if enemy.attribute is not None:
+        try:
+            mains = [servant_main(atlas, entry, enemy) for entry in roster]
+            raw_chain_bound = chain_upper_bound(atlas, roster)
+            prune_ok = True
+        except (KeyError, ValueError):
+            prune_ok = False
+        if prune_ok:
+            # The bound is only valid when the per-servant main terms and the
+            # chain bound are finite and nonnegative; otherwise pruning is
+            # DISABLED and everything is enumerated.
+            prune_active = (
+                math.isfinite(raw_chain_bound)
+                and raw_chain_bound >= 0.0
+                and all(math.isfinite(m) and m >= 0.0 for m in mains)
+            )
+        if prune_active:
+            chain_bound = _conservative(raw_chain_bound)
     stats["prune_active"] = prune_active
     top = []
     parked = []
