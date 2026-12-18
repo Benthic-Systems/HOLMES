@@ -9,6 +9,7 @@ import os
 import unittest
 
 from holmes.config import load_config, validate_config
+from tests import support
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.environ.get("HOLMES_CONFIG") or os.path.join(REPO_ROOT, "config", "example.json")
@@ -36,7 +37,7 @@ class TestGateConstantsArePredeclared(unittest.TestCase):
         )
 
 
-@unittest.skipUnless(_data_available(), "frozen Atlas snapshot not available on this host")
+@support.requires_frozen_data(_data_available(), "frozen Atlas snapshot not available on this host")
 class TestGate(unittest.TestCase):
     def test_v1_to_v8_zero_divergence(self):
         from holmes.atlas import AtlasSnapshot

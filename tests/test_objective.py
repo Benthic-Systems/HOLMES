@@ -18,6 +18,7 @@ from holmes.objective import (
     score_composition,
 )
 from holmes.model import CompositionResult, EnemyScenario
+from tests import support
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.environ.get("HOLMES_CONFIG") or os.path.join(REPO_ROOT, "config", "example.json")
@@ -120,7 +121,7 @@ class TestRanking(unittest.TestCase):
         self.assertTrue(policy["unknown_and_fail_rank_after_pass"])
 
 
-@unittest.skipUnless(_data_available(), "frozen Atlas snapshot not available on this host")
+@support.requires_frozen_data(_data_available(), "frozen Atlas snapshot not available on this host")
 class TestO1OnFrozenData(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

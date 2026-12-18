@@ -19,6 +19,7 @@ from holmes.atlas import (
     quest_file_name,
     servant_file_name,
 )
+from tests import support
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.environ.get("HOLMES_CONFIG") or os.path.join(REPO_ROOT, "config", "example.json")
@@ -60,7 +61,7 @@ class TestUnpinnedAndUnknownInputs(unittest.TestCase):
             quest_file_name(93000002, phase=2)
 
 
-@unittest.skipUnless(_data_available(), "frozen Atlas snapshot not available on this host")
+@support.requires_frozen_data(_data_available(), "frozen Atlas snapshot not available on this host")
 class TestPinnedHashEnforcement(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

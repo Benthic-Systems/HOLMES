@@ -33,7 +33,15 @@ Fail-closed rules (contract sections 3-8):
 * per-file AND aggregate resource budgets are declared and enforced before
   retention (``MAX_MANIFEST_BYTES``, ``MAX_DATA_FILE_BYTES``,
   ``MAX_TOTAL_RETAINED_BYTES``, ``MAX_LINE_BYTES``, ``MAX_MANIFEST_FILES``,
-  ``MAX_JSONL_RECORDS``); exceeding one is a refusal, never a partial read.
+  ``MAX_JSONL_RECORDS``); exceeding one is a refusal, never a partial read;
+* completeness is LABELLED, never assumed. A matching manifest hash proves
+  only that the bytes are the ones the manifest describes - it cannot prove
+  no record was dropped before the manifest was written, because the hash
+  covers the same files being checked. An export without INDEPENDENTLY
+  supplied record counts is therefore labelled ``UNVERIFIED`` for
+  completeness, and the explicit completeness-verification mode
+  (``require_completeness=True``) refuses anything but fully declared,
+  valid and matching counts for both servants and equips.
 
 No performance, FPS, gauge or A-vs-B claim is made here.
 """
@@ -82,6 +90,17 @@ MAX_TOTAL_RETAINED_BYTES = 128 * 1024 * 1024
 # SAME single read.
 CONSUMED_FILES = ("servants.jsonl", "equips.jsonl")
 
+# Independently supplied record counts the manifest may declare. They come
+# from the producer's declaration, never from the files being checked, so a
+# record silently dropped between capture and export is detectable.
+EXPECTED_COUNT_KEYS = ("servants", "equips")
+
+# These labels describe agreement with manifest counts, not provenance or
+# actual completeness. A producer can declare counts from already truncated
+# files, so even matching counts do not establish a complete capture.
+COMPLETENESS_VERIFIED = "DECLARED_COUNTS_MATCH"
+COMPLETENESS_UNVERIFIED = "UNVERIFIED"
+
 
 class ExportNotVerified(Exception):
     """The synthetic export does not satisfy the contract. Carries reasons."""
@@ -100,10 +119,22 @@ class VerifiedExport:
     servants: tuple
     equips: tuple
     waived_gates: tuple
+    completeness: str = COMPLETENESS_UNVERIFIED
 
     def is_real_integration(self):
         """Never: this adapter is synthetic-only and Phase 2 stays BLOCKED."""
         return False
+
+    def is_completeness_verified(self):
+        """Compatibility name: true means declared counts match parsed records.
+
+        This does not verify count provenance or real export completeness.
+        """
+        return self.completeness == COMPLETENESS_VERIFIED
+
+    def are_declared_counts_matched(self):
+        """Whether both declared record counts match the parsed files."""
+        return self.completeness == COMPLETENESS_VERIFIED
 
 
 def _is_hex64(value):
@@ -394,8 +425,147 @@ def _check_equips(records, reasons):
                 reasons.append("%s field %r must be declared U" % (where, key))
 
 
-def validate_export(manifest, servant_records, equip_records=()):
-    """Validate a synthetic export in memory. Raises ExportNotVerified."""
+def _check_expected_counts(manifest, servant_records, equip_records, reasons, required=False):
+    """Dropped-record detection from an INDEPENDENTLY supplied count.
+
+    ``expected_counts`` is declared by the manifest (the producer's count),
+    never derived from the files being checked, so a record silently lost
+    between capture and export is detectable: the file parses fewer records
+    than the producer declared. A partial export is never assembled.
+
+    With ``required`` - the explicit completeness-verification mode - BOTH
+    counts must be present, valid and matching: a missing, null, partial,
+    invalid or mismatched count is a refusal. Without it the counts stay
+    optional for compatibility, exactly as before; an export that declares
+    none is simply labelled UNVERIFIED for completeness.
+
+    Returns COMPLETENESS_VERIFIED only when both counts were declared,
+    valid and matching; COMPLETENESS_UNVERIFIED otherwise.
+    """
+    if not isinstance(manifest, dict):
+        return COMPLETENESS_UNVERIFIED
+    expected = manifest.get("expected_counts")
+    if expected is None:
+        if required:
+            reasons.append(
+                "completeness verification is required but the manifest declares no "
+                "expected_counts (%r): independently supplied servants and equips counts "
+                "are required, and a matching manifest hash alone cannot prove "
+                "completeness - the hash is of the same files being checked"
+                % (expected,)
+            )
+        return COMPLETENESS_UNVERIFIED
+    if not isinstance(expected, dict):
+        reasons.append("manifest expected_counts must be an object")
+        return COMPLETENESS_UNVERIFIED
+    verified = True
+    for key in expected:
+        if key not in EXPECTED_COUNT_KEYS:
+            reasons.append(
+                "manifest expected_counts has unknown key %r (known: %s)"
+                % (key, ", ".join(EXPECTED_COUNT_KEYS))
+            )
+            verified = False
+    actual = {"servants": len(servant_records), "equips": len(equip_records)}
+    for key in EXPECTED_COUNT_KEYS:
+        if key not in expected:
+            if required:
+                reasons.append(
+                    "completeness verification is required but expected_counts.%s is "
+                    "missing: both servants and equips must be declared independently" % key
+                )
+            # Even in default mode an undeclared count means completeness for
+            # that file could not be established.
+            verified = False
+            continue
+        declared = expected[key]
+        if not _is_int(declared) or declared < 0:
+            reasons.append(
+                "manifest expected_counts.%s must be a non-negative integer, got %r"
+                % (key, declared)
+            )
+            verified = False
+            continue
+        found = actual[key]
+        if found < declared:
+            reasons.append(
+                "dropped-record check: manifest expected_counts.%s=%d but %d parsed - "
+                "%d record(s) missing (a partial export is never assembled into a roster)"
+                % (key, declared, found, declared - found)
+            )
+            verified = False
+        elif found > declared:
+            reasons.append(
+                "dropped-record check: manifest expected_counts.%s=%d but %d parsed - "
+                "%d unexpected record(s)" % (key, declared, found, found - declared)
+            )
+            verified = False
+    return COMPLETENESS_VERIFIED if verified else COMPLETENESS_UNVERIFIED
+
+
+def _check_record_identity(accepted, servant_records, reasons):
+    """Duplicate and collection_no consistency checks: IDs and indices included.
+
+    ``accepted`` holds ``(record_index, atlas_id)`` for every record whose
+    atlas_id is a valid positive integer. ``collection_no`` is a SEPARATE ID
+    system (G-H) and is never equated with atlas_id; a conflict between the
+    two systems means a mis-join, so it is refused rather than reconciled.
+    """
+    by_id = {}
+    for index, atlas_id in accepted:
+        by_id.setdefault(atlas_id, []).append(index)
+    for atlas_id in sorted(by_id):
+        indices = by_id[atlas_id]
+        if len(indices) > 1:
+            reasons.append(
+                "duplicate atlas_id %d among accepted servant records at indices %s"
+                % (atlas_id, ", ".join(str(index) for index in indices))
+            )
+
+    pairs = []  # (record index, atlas_id, collection_no), valid values only
+    for index, atlas_id in accepted:
+        record = servant_records[index]
+        collection_no = record.get("collection_no") if isinstance(record, dict) else None
+        if _is_int(collection_no) and collection_no > 0:
+            pairs.append((index, atlas_id, collection_no))
+
+    by_collection = {}
+    for index, atlas_id, collection_no in pairs:
+        by_collection.setdefault(collection_no, []).append((index, atlas_id))
+    for collection_no in sorted(by_collection):
+        entries = by_collection[collection_no]
+        atlas_ids = sorted({atlas_id for _, atlas_id in entries})
+        if len(atlas_ids) > 1:
+            reasons.append(
+                "collection_no %d is claimed by distinct atlas_ids %s at record indices %s: "
+                "svtId and collectionNo are separate ID systems (G-H); a conflict is a "
+                "mis-join, never resolved by guessing"
+                % (collection_no, atlas_ids, [index for index, _ in entries])
+            )
+
+    by_id_collections = {}
+    for index, atlas_id, collection_no in pairs:
+        by_id_collections.setdefault(atlas_id, []).append((index, collection_no))
+    for atlas_id in sorted(by_id_collections):
+        entries = by_id_collections[atlas_id]
+        collection_values = sorted({collection_no for _, collection_no in entries})
+        if len(collection_values) > 1:
+            reasons.append(
+                "atlas_id %d has conflicting collection_no values %s at record indices %s"
+                % (atlas_id, collection_values, [index for index, _ in entries])
+            )
+
+
+def validate_export(manifest, servant_records, equip_records=(), require_completeness=False):
+    """Validate a synthetic export in memory. Raises ExportNotVerified.
+
+    ``require_completeness=True`` enables the explicit completeness-
+    verification mode: the manifest must independently declare valid
+    servants AND equips counts that match the records exactly. The default
+    stays permissive for compatibility - declared counts are still checked
+    whenever present, and the returned export is labelled UNVERIFIED for
+    completeness when none were declared.
+    """
     reasons = []
     if not isinstance(servant_records, (list, tuple)) or not servant_records:
         reasons.append("no servant records: a partial or empty export is never assembled into a roster")
@@ -411,13 +581,20 @@ def validate_export(manifest, servant_records, equip_records=()):
     else:
         parked_ids = set()
 
-    accepted_ids = []
+    accepted = []
     for index, record in enumerate(servant_records):
         atlas_id = _check_servant(record, index, parked_ids, bool(waived), reasons)
         if atlas_id is not None:
-            accepted_ids.append(atlas_id)
-    if len(accepted_ids) != len(set(accepted_ids)):
-        reasons.append("duplicate atlas_id among accepted servant records")
+            accepted.append((index, atlas_id))
+
+    _check_record_identity(accepted, servant_records, reasons)
+    completeness = _check_expected_counts(
+        manifest,
+        servant_records,
+        equip_records,
+        reasons,
+        required=bool(require_completeness),
+    )
 
     _check_equips(equip_records, reasons)
 
@@ -429,6 +606,7 @@ def validate_export(manifest, servant_records, equip_records=()):
         servants=tuple(servant_records),
         equips=tuple(equip_records),
         waived_gates=waived,
+        completeness=completeness,
     )
 
 
@@ -610,12 +788,19 @@ def _verify_files(root, manifest, file_bytes, reasons):
             reasons.append("manifest file %r SHA-256 does not match on-disk bytes" % rel)
 
 
-def load_export_dir(path):
+def load_export_dir(path, require_completeness=False):
     """Load and verify a SYNTHETIC export directory against the contract.
 
     Reads manifest.json, servants.jsonl and an optional equips.jsonl, verifies
     every manifest file entry by size and SHA-256, then applies the same shape
     checks as ``validate_export``. Any problem raises ExportNotVerified.
+
+    ``require_completeness=True`` additionally requires the manifest to
+    declare independent, valid and exactly matching servants and equips
+    counts. Without it a loaded export that declares no counts is labelled
+    UNVERIFIED for completeness: its manifest hash matches the files, but a
+    matching hash alone cannot prove that no record was dropped before the
+    manifest was written.
 
     Each file is read exactly ONCE: the same bytes that are hashed against the
     manifest are the bytes that are parsed, so there is no check-then-re-read
@@ -646,7 +831,9 @@ def load_export_dir(path):
 
     export = None
     try:
-        export = validate_export(manifest, servants, equips)
+        export = validate_export(
+            manifest, servants, equips, require_completeness=require_completeness
+        )
     except ExportNotVerified as exc:
         reasons.extend(exc.reasons)
     if reasons or export is None:

@@ -8,6 +8,7 @@ from holmes.atlas import AtlasSnapshot
 from holmes.gate import GATE_CONSTANTS, _synthetic_party
 from holmes.model import EnemyScenario, ServantSlot
 from tests.synthetic_atlas import SyntheticAtlas
+from tests import support
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.environ.get("HOLMES_CONFIG") or os.path.join(REPO_ROOT, "config", "example.json")
@@ -127,7 +128,7 @@ def _enumerated_chain_probability(party):
     return hits / draws
 
 
-@unittest.skipUnless(_data_available(), "frozen Atlas snapshot not available on this host")
+@support.requires_frozen_data(_data_available(), "frozen Atlas snapshot not available on this host")
 class TestDamageModel(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -363,7 +364,7 @@ class _OrderedDrawOracleCases:
                 self.assertAlmostEqual(approximation, exact, places=12, msg="B=%d" % count)
 
 
-@unittest.skipUnless(_data_available(), "frozen Atlas snapshot not available on this host")
+@support.requires_frozen_data(_data_available(), "frozen Atlas snapshot not available on this host")
 class TestOrderedDrawOracle(_OrderedDrawOracleCases, unittest.TestCase):
     """Oracle against the FROZEN Atlas snapshot (the V4/V5 evidence line)."""
 

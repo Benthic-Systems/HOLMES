@@ -15,6 +15,7 @@ import unittest
 
 from holmes.config import load_config, validate_config
 from holmes.model import CompositionResult, EnemyScenario
+from tests import support
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.environ.get("HOLMES_CONFIG") or os.path.join(REPO_ROOT, "config", "example.json")
@@ -32,7 +33,7 @@ def _data_available():
         return False
 
 
-@unittest.skipUnless(_data_available(), "frozen Atlas snapshot not available on this host")
+@support.requires_frozen_data(_data_available(), "frozen Atlas snapshot not available on this host")
 class TestTieBreakIdSystems(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

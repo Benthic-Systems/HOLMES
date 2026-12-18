@@ -16,7 +16,12 @@ no live/device code. Public repository:
 The package also carries a SYNTHETIC-ONLY mock export adapter
 (`holmes/mock_export.py`) with contract, smoke, fuzz and boundary tests. It is
 a test double for the Phase 2 integration contract - NOT SAINTGRAPH
-integration, and no real export is claimed verified.
+integration, and no real export is claimed verified. Exports without
+independently supplied record counts are labelled UNVERIFIED for
+completeness; `require_completeness=True` refuses anything less than fully
+declared, valid and matching counts.
+Matching declared counts do not establish their provenance or prove a capture
+is complete.
 
 **Phase 2 remains BLOCKED** pending SAINTGRAPH G-A/G-B and CE handling.
 `docs/PHASE2-INTEGRATION-CONTRACT.md` records the export contract; it does not
@@ -131,8 +136,17 @@ python -m unittest discover
   `<ZEROSAIL_PART2_EVIDENCE>` placeholder; set `HOLMES_CONFIG` to a private
   local config to run them (see `config/README.md`). When the snapshot is
   absent those tests are skipped by design, never failed.
+- Strict verification: set `HOLMES_STRICT=1` to turn missing-frozen-data
+  skips into FAILURES, so a verification run cannot pass by skipping the
+  V1..V8 gate (`HOLMES_STRICT=1 python -m unittest discover`; PowerShell:
+  `$env:HOLMES_STRICT="1"` first). Environmental skips (real-symlink tests
+  without the host privilege) are unaffected.
 - The synthetic fixtures are deterministic (`tests/synthetic_bundle.py`); all
   mock-export fixtures are marked synthetic and are not SAINTGRAPH data.
+- Completeness is explicit: a loaded export without independent record counts
+  is labelled UNVERIFIED (a matching manifest hash cannot prove completeness),
+  and the completeness-verification mode refuses missing, null, partial,
+  invalid or mismatched counts. Default behaviour is unchanged.
 
 ## Relationship to other tools
 
