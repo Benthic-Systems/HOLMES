@@ -1,7 +1,7 @@
 # HOLMES Phase 1 - O1 calculator on the frozen example roster
 
 Date: 2026-12-16 (owner decision date; the evidence run is stamped in UTC).
-Status: IMPLEMENTED and GATED. Local-only; no remote, no push.
+Status: IMPLEMENTED and GATED.
 
 This document records what Phase 1 computes, the predeclared gate verdicts,
 and the limits. It is not a performance claim of any kind.
@@ -103,8 +103,8 @@ reproduced instead.
 ## Evidence
 
 Evidence bundle (frozen inputs only; new dir, nothing written into frozen
-dirs):
-`E:\digitalis\part2\evidence\zerosail-rate-isolation\holmes-phase1-20261217T021555Z\`
+dirs), kept in the external ZEROSAIL Part 2 evidence area:
+`holmes-phase1-20261217T021555Z`
 
 | file | bytes | SHA-256 |
 |---|---|---|

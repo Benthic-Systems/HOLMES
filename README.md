@@ -10,7 +10,8 @@ Official name: HOLMES (user decision 2026-12-16). Formerly referred to as
 SPECIFICATION plus a THIN OFFLINE PHASE 1 CALCULATOR. The package implements
 objective O1 on the frozen example roster with the predeclared validation
 gate V1..V8; there is no general-roster search, no SAINTGRAPH integration and
-no live/device code. Local-only repository: no remote, no push, no PR.
+no live/device code. Public repository:
+`https://github.com/Benthic-Systems/HOLMES` (published by the owner).
 
 The package also carries a SYNTHETIC-ONLY mock export adapter
 (`holmes/mock_export.py`) with contract, smoke, fuzz and boundary tests. It is
@@ -21,8 +22,10 @@ integration, and no real export is claimed verified.
 `docs/PHASE2-INTEGRATION-CONTRACT.md` records the export contract; it does not
 unblock Phase 2.
 
-Specification: `E:\digitalis\part2\reports\zerosail-team-comp-calculator-spec-2026-12-16.md`
-(34,363 B, SHA-256 `2EB3859743D48629EC9A00A0056CF622C2FCC1B284F422207FA2CA6EF409D382`).
+Specification: the ZEROSAIL team-comp calculator specification
+(`zerosail-team-comp-calculator-spec-2026-12-16.md`, an external ZEROSAIL
+research record; 34,363 B, SHA-256
+`2EB3859743D48629EC9A00A0056CF622C2FCC1B284F422207FA2CA6EF409D382`).
 
 Objective decision: **O1 - expected damage per turn**, single objective, no
 weighted sum (owner reply "o1", 2026-12-16). Record:
@@ -74,9 +77,9 @@ in-window. Its fixed-slot output must be replayable by MEUNIERE verbatim.
   score 45/100, canonical anim p90 [P1] 60.2 ms, target <= 33.3 ms.
 - Do not describe planned functionality as implemented. Status is
   specification plus the thin Phase 1 calculator until more code exists.
-- One repository, local-only. No remote, no push, no PR until the owner
-  authorizes publication. Never rename packages or executables to conform
-  to the ecosystem umbrella.
+- One repository, published by the owner at
+  `https://github.com/Benthic-Systems/HOLMES`. Never rename packages or
+  executables to conform to the ecosystem umbrella.
 
 ## Hard limits (non-computable; must be declared, never silently filled)
 
@@ -98,16 +101,19 @@ must return UNKNOWN/FAIL, never a number.
 ## Usage
 
 ```text
-python -m holmes.cli run  --config config/example.json [--out PATH]
-python -m holmes.cli gate --config config/example.json --out-dir DIR
+python -m holmes.cli run  --config <local-config.json> [--out PATH]
+python -m holmes.cli gate --config <local-config.json> --out-dir DIR
 python -m unittest discover
 ```
+
+`<local-config.json>` is a private copy of the `config/example.json` template
+pointed at the external frozen Atlas snapshot (see `config/README.md`).
 
 `run` computes O1 for every declared composition x enemy scenario and prints
 canonical JSON (byte-identical for identical inputs). `gate` writes the gate
 constants first, runs V1..V8, writes the evidence bundle and prints the
-manifest SHA-256. The frozen input directories are declared in
-`config/example.json`; nothing is fetched.
+manifest SHA-256. The frozen input directories are declared in the config;
+nothing is fetched.
 
 ## Offline testing
 
@@ -120,10 +126,11 @@ python -m unittest discover
 - Expected skips: the four real-symlink boundary tests when the host cannot
   create symlinks; portable mocked-filesystem tests cover the same refusal
   logic.
-- Data-dependent tests need the external frozen Atlas snapshot referenced by
-  absolute paths in `config/example.json`. That snapshot lives OUTSIDE this
-  repository; when it is absent those tests are skipped by design, never
-  failed.
+- Data-dependent tests need the external frozen Atlas snapshot.
+  `config/example.json` is a portable template containing a
+  `<ZEROSAIL_PART2_EVIDENCE>` placeholder; set `HOLMES_CONFIG` to a private
+  local config to run them (see `config/README.md`). When the snapshot is
+  absent those tests are skipped by design, never failed.
 - The synthetic fixtures are deterministic (`tests/synthetic_bundle.py`); all
   mock-export fixtures are marked synthetic and are not SAINTGRAPH data.
 

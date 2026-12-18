@@ -17,7 +17,7 @@ from holmes.config import load_config, validate_config
 from holmes.model import CompositionResult, EnemyScenario
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CONFIG_PATH = os.path.join(REPO_ROOT, "config", "example.json")
+CONFIG_PATH = os.environ.get("HOLMES_CONFIG") or os.path.join(REPO_ROOT, "config", "example.json")
 
 ID_SYSTEMS = ("svtId", "collectionNo")
 DIRECTIONS = ("ascending", "descending")

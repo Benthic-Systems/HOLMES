@@ -20,7 +20,7 @@ from holmes.objective import (
 from holmes.model import CompositionResult, EnemyScenario
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CONFIG_PATH = os.path.join(REPO_ROOT, "config", "example.json")
+CONFIG_PATH = os.environ.get("HOLMES_CONFIG") or os.path.join(REPO_ROOT, "config", "example.json")
 
 
 def _composition_result(composition_id, svt_ids, mean, verdict="PASS"):

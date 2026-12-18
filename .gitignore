@@ -15,6 +15,9 @@ output/
 *.tmp
 *.log
 
+# Local machine-specific config (never commit paths)
+config/*.local.json
+
 # Account material: credential file NAMES must never be committed
 authsave*
 adbkey*

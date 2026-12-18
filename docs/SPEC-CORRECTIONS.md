@@ -11,10 +11,10 @@ canonical anim p90 [P1 protocol] 60.2 ms, target <= 33.3 ms.
 
 ## Why this file exists
 
-The HOLMES specification is an external frozen report:
-`E:\digitalis\part2\reports\zerosail-team-comp-calculator-spec-2026-12-16.md`,
-34,363 B, SHA-256
-`2EB3859743D48629EC9A00A0056CF622C2FCC1B284F422207FA2CA6EF409D382`.
+The HOLMES specification is an external frozen report
+(`zerosail-team-comp-calculator-spec-2026-12-16.md`, an external ZEROSAIL
+research record; 34,363 B, SHA-256
+`2EB3859743D48629EC9A00A0056CF622C2FCC1B284F422207FA2CA6EF409D382`).
 Its hash is pinned inside the gate constants
 (`GATE_CONSTANTS["spec_sha256"]`), so the spec cannot be edited in place
 without invalidating that pin. Corrections are therefore recorded here, as
