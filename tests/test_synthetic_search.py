@@ -9,6 +9,7 @@ scoring).
 import random
 import unittest
 from itertools import combinations
+from unittest import mock
 
 from holmes import damage
 from holmes.model import EnemyScenario
@@ -16,6 +17,30 @@ from tests import synthetic_search as experiment
 from tests.synthetic_atlas import SyntheticAtlas
 
 ENEMY = EnemyScenario("SYN-BERSERKER", "berserker", "human", "synthetic")
+
+# Explicit deterministic fixture for the reported prune-miss case (no random
+# dependency): enemy saber/human, K=3. The old 0.12*max-ATK bound dropped the
+# true third [4, 6, 7] (27164.260888) in favour of [1, 2, 7] (27095.2889547).
+REPORTED_ENEMY = EnemyScenario("REPORTED", "saber", "human", "reported synthetic case")
+REPORTED_CASE_ROWS = (
+    (1, 15609, "rider", "beast", ["arts", "buster", "quick", "arts", "arts"]),
+    (2, 21328, "archer", "beast", ["quick", "quick", "buster", "arts", "quick"]),
+    (3, 6285, "berserker", "human", ["quick", "arts", "arts", "arts", "buster"]),
+    (4, 10382, "rider", "star", ["buster", "buster", "buster", "arts", "buster"]),
+    (5, 8054, "archer", "star", ["quick", "buster", "arts", "arts", "quick"]),
+    (6, 17606, "rider", "earth", ["buster", "buster", "quick", "buster", "buster"]),
+    (7, 15673, "berserker", "star", ["buster", "buster", "quick", "buster", "buster"]),
+    (8, 10813, "saber", "star", ["quick", "arts", "quick", "buster", "quick"]),
+)
+
+
+def _reported_roster():
+    return experiment.make_roster(
+        [
+            experiment.make_entry(svt_id, atk, class_name, attribute, cards)
+            for svt_id, atk, class_name, attribute, cards in REPORTED_CASE_ROWS
+        ]
+    )
 
 CLASSES = ["saber", "archer", "lancer", "rider", "caster", "berserker"]
 ATTRIBUTES = ["human", "sky", "earth", "star", "beast"]
@@ -267,6 +292,39 @@ class TestSyntheticSearchExperiment(unittest.TestCase):
         pruned, _p, _s = experiment.pruned_topk(self.atlas, roster, ENEMY, 3)
         self.assertEqual(pruned, top)
         self.assertIn([1, 5, 7], [row["svt_ids"] for row in pruned])
+
+    def test_reported_prune_miss_case_is_fixed(self):
+        roster = _reported_roster()
+        top, _parked = experiment.exhaustive_topk(self.atlas, roster, REPORTED_ENEMY, 3)
+        self.assertEqual(
+            [row["svt_ids"] for row in top], [[2, 6, 7], [2, 4, 7], [4, 6, 7]]
+        )
+        self.assertAlmostEqual(top[2]["o1"], 27164.260888, places=6)
+        pruned, _p, _stats = experiment.pruned_topk(
+            self.atlas, roster, REPORTED_ENEMY, 3
+        )
+        self.assertEqual(pruned, top)
+
+    def test_reported_case_reproduces_the_old_failure_mode(self):
+        roster = _reported_roster()
+        top, _parked = experiment.exhaustive_topk(self.atlas, roster, REPORTED_ENEMY, 3)
+
+        def old_bound(atlas, candidates):
+            return 0.12 * max(entry.atk_displayed for entry in candidates)
+
+        with mock.patch.object(experiment, "chain_upper_bound", old_bound), mock.patch.object(
+            experiment, "_conservative", lambda value: value
+        ):
+            old_pruned, _p, _stats = experiment.pruned_topk(
+                self.atlas, roster, REPORTED_ENEMY, 3
+            )
+        self.assertNotEqual(old_pruned, top)
+        self.assertEqual(old_pruned[2]["svt_ids"], [1, 2, 7])
+        self.assertAlmostEqual(old_pruned[2]["o1"], 27095.288954666674, places=6)
+        # Root cause: the old bound was below the actual chain term of the
+        # true third party.
+        winner = tuple(entry for entry in roster if entry.svt_id in (4, 6, 7))
+        self.assertLess(old_bound(self.atlas, roster), damage.chain_term(self.atlas, winner))
 
 
 if __name__ == "__main__":
