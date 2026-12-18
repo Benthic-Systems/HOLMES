@@ -1,0 +1,11 @@
+{
+  "schema": "holmes.roster.v0",
+  "account_id_recorded": false,
+  "provenance": "Frozen example roster. ATK/HP are in-game DISPLAYED values supplied by the user and recorded in the team-comp spec section 7 (Fou included). Class, attribute, deck and collectionNo are joined from frozen Atlas NiceServant data. Everything blocked at SAINTGRAPH gates or by a hard limit stays null (U).",
+  "servants": [
+    {"label": "Nemo", "svt_id": 403700, "atk_displayed": 17682, "hp_displayed": 20614},
+    {"label": "Nemo Santa", "svt_id": 405300, "atk_displayed": 14411, "hp_displayed": 18929},
+    {"label": "Nemo Noah", "svt_id": 405700, "atk_displayed": 16929, "hp_displayed": 18519},
+    {"label": "Yamato Takeru", "svt_id": 105900, "atk_displayed": 19095, "hp_displayed": 20379}
+  ]
+}
