@@ -90,4 +90,8 @@ def party_by_labels(roster, labels):
         party.append(by_label[label])
     if len(party) != 3:
         raise ValueError("a Phase 1 party must declare exactly 3 front-line servants")
+    if len({slot.svt_id for slot in party}) != len(party):
+        raise ValueError(
+            "a party must declare distinct servants: the same servant cannot fill two slots"
+        )
     return party

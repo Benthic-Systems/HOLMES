@@ -44,6 +44,10 @@ def check_objective(config):
         raise UnsupportedObjective(
             "weights are declared but no weighted sum is adopted; O1 is a single objective"
         )
+    if config.get("weighted_sum") not in (None, False):
+        raise UnsupportedObjective(
+            "weighted_sum is declared but no weighted sum is adopted; O1 is a single objective"
+        )
     return OBJECTIVE_ID
 
 

@@ -74,6 +74,16 @@ class TestConfigValidation(unittest.TestCase):
         bad["objective"] = "O2"
         self.assertTrue(any("only O1" in p for p in validate_config(bad)))
 
+    def test_weighted_sum_rejected(self):
+        bad = dict(self.config)
+        bad["weighted_sum"] = True
+        self.assertTrue(any("weighted_sum" in p for p in validate_config(bad)))
+
+    def test_weights_rejected(self):
+        bad = dict(self.config)
+        bad["weights"] = {"O1": 0.5, "O3": 0.5}
+        self.assertTrue(any("weights" in p for p in validate_config(bad)))
+
     def test_party_must_declare_three_servants(self):
         bad = dict(self.config)
         bad["parties"] = [{"id": "P", "servants": ["a", "b"]}]

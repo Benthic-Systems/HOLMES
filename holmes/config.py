@@ -54,6 +54,8 @@ def validate_config(config):
         problems.append("objective %r: only O1 is declared" % config.get("objective"))
     if config.get("weights"):
         problems.append("weights declared: no weighted sum is adopted")
+    if config.get("weighted_sum") not in (None, False):
+        problems.append("weighted_sum is declared but no weighted sum is adopted")
     frozen = config.get("frozen_data") or {}
     for key in FROZEN_DATA_KEYS:
         value = frozen.get(key)

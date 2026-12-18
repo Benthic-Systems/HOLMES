@@ -54,6 +54,12 @@ class TestObjectiveChoices(unittest.TestCase):
         with self.assertRaises(UnsupportedObjective):
             check_objective({"objective": "O1", "weights": {"O1": 0.5, "O3": 0.5}})
 
+    def test_weighted_sum_flag_refused(self):
+        # The O1 decision adopts NO weighted sum; a true flag is refused, not ignored.
+        with self.assertRaises(UnsupportedObjective):
+            check_objective({"objective": "O1", "weighted_sum": True})
+        self.assertEqual(check_objective({"objective": "O1", "weighted_sum": False}), "O1")
+
     def test_objective_metadata_is_the_decided_o1(self):
         # The objective decision is O1, single objective, no weighted sum.
         self.assertEqual(OBJECTIVE_ID, "O1")
@@ -183,6 +189,10 @@ class TestO1OnFrozenData(unittest.TestCase):
         self.assertEqual(result.verdict, "UNKNOWN")
         self.assertIsNone(result.o1)
         self.assertIn("required static field absent", result.reason)
+
+    def test_duplicate_servant_in_party_refused(self):
+        with self.assertRaises(ValueError):
+            self._party(["Nemo", "Nemo", "Nemo"])
 
 
 if __name__ == "__main__":
