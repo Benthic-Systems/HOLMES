@@ -18,8 +18,11 @@ Declared assumptions (none silent):
   and its effects are NOT modelled (support is never optimised in-window).
 - No CE field is read, inferred or emitted anywhere; CE handling remains
   blocked.
-- An UNKNOWN enemy attribute, or an identity the synthetic double cannot
-  resolve, PARKS the party (score None). It is never guessed.
+- An UNKNOWN enemy attribute is SUPPORTED exactly like production O1: the
+  ranked mean uses the declared band midpoint 1.0, and each row records the
+  UNKNOWN label plus the 0.9/1.0/1.1 band; the actual attribute is never
+  inferred. An identity the synthetic double cannot resolve PARKS the party
+  (score None). It is never guessed.
 - MALFORMED input is REJECTED (SearchInputError): non-strict-integer or
   non-positive IDs, non-strict-integer or negative ATK, bad cost, non-string
   class/attribute, invalid card lists, and invalid constraints (k, max_cost,
@@ -47,6 +50,13 @@ from holmes import damage
 
 class SearchInputError(ValueError):
     """Malformed synthetic roster or constraint input."""
+
+
+# Declared attribute band when the enemy attribute is UNKNOWN. The ranked mean
+# uses the midpoint 1.0 EXACTLY as production turn_damage does; it is never an
+# inference of the actual attribute.
+ATTRIBUTE_BAND = (0.9, 1.0, 1.1)
+ATTRIBUTE_BAND_MIDPOINT = 1.0
 
 
 @dataclass(frozen=True)
@@ -162,12 +172,20 @@ def _check_constraints(k, max_cost, required_class, support):
         raise SearchInputError("support must be an integer identity or None: %r" % (support,))
 
 
-def servant_main(atlas, entry, enemy, random_mod=1.0):
-    """Additive per-servant O1 main contribution (the prune bound basis)."""
+def servant_main(atlas, entry, enemy, random_mod=1.0, attribute_override=None):
+    """Additive per-servant O1 main contribution (the prune bound basis).
+
+    When the enemy attribute is UNKNOWN the caller must supply the declared
+    band value (the ranked mean uses the midpoint 1.0); it is never inferred
+    from the servant's own attribute.
+    """
     if enemy.attribute is None:
-        raise ValueError("a known enemy attribute is required for the prune bound")
+        if attribute_override is None:
+            raise ValueError("enemy attribute is UNKNOWN; a declared band value is required")
+        attribute = attribute_override
+    else:
+        attribute = atlas.attribute_relation(entry.attribute, enemy.attribute) / 1000.0
     rate = atlas.constant("ATTACK_RATE") / 1000.0
-    attribute = atlas.attribute_relation(entry.attribute, enemy.attribute) / 1000.0
     triangle = atlas.class_relation(entry.class_name, enemy.enemy_class) / 1000.0
     class_rate = atlas.class_attack_rate(entry.class_name) / 1000.0
     total = 0.0
@@ -187,18 +205,22 @@ def servant_main(atlas, entry, enemy, random_mod=1.0):
 
 
 def party_score(atlas, party, enemy):
-    """O1 mean for a party, or None (UNKNOWN / parked) - never a guess.
+    """O1 mean for a party, or None (UNKNOWN identity / parked) - never a guess.
 
-    The score is ROUNDED to 3 decimals exactly like production
-    ``damage.turn_damage(...)["mean"]``, so ties and ranking match production.
+    An UNKNOWN enemy attribute is NOT parked: production O1 supports it with a
+    declared 0.9/1.0/1.1 band, and the ranked mean uses the midpoint 1.0. The
+    actual attribute is never inferred. The score is ROUNDED to 3 decimals
+    exactly like production ``damage.turn_damage(...)["mean"]``.
 
     A non-finite score is a data/atlas defect, not an UNKNOWN game field: it
     is REJECTED (SearchInputError), never ranked.
     """
-    if enemy.attribute is None:
-        return None
+    override = None if enemy.attribute is not None else ATTRIBUTE_BAND_MIDPOINT
     try:
-        raw = damage.main_term(atlas, party, enemy, 1.0) + damage.chain_term(atlas, party)
+        raw = (
+            damage.main_term(atlas, party, enemy, 1.0, override)
+            + damage.chain_term(atlas, party)
+        )
     except (KeyError, ValueError):
         return None
     score = round(raw, 3)
@@ -280,9 +302,14 @@ def _allowed(party, max_cost, required_class, support):
     return True
 
 
-def _row(item):
+def _row(item, enemy):
     score, ids = item
-    return {"svt_ids": list(ids), "o1": score}
+    return {
+        "svt_ids": list(ids),
+        "o1": score,
+        "enemy_attribute": enemy.attribute if enemy.attribute is not None else "UNKNOWN",
+        "attribute_band": list(ATTRIBUTE_BAND) if enemy.attribute is None else None,
+    }
 
 
 def exhaustive_topk(atlas, roster, enemy, k, max_cost=None, required_class=None, support=None):
@@ -303,7 +330,7 @@ def exhaustive_topk(atlas, roster, enemy, k, max_cost=None, required_class=None,
         else:
             scored.append((score, ids))
     scored.sort(key=_key)
-    return [_row(item) for item in scored[:k]], sorted(parked)
+    return [_row(item, enemy) for item in scored[:k]], sorted(parked)
 
 
 def pruned_topk(atlas, roster, enemy, k, max_cost=None, required_class=None, support=None):
@@ -317,24 +344,26 @@ def pruned_topk(atlas, roster, enemy, k, max_cost=None, required_class=None, sup
     mains = [0.0] * n
     chain_bound = 0.0
     prune_active = False
-    if enemy.attribute is not None:
-        try:
-            mains = [servant_main(atlas, entry, enemy) for entry in roster]
-            raw_chain_bound = chain_upper_bound(atlas, roster)
-            prune_ok = True
-        except (KeyError, ValueError):
-            prune_ok = False
-        if prune_ok:
-            # The bound is only valid when the per-servant main terms and the
-            # chain bound are finite and nonnegative; otherwise pruning is
-            # DISABLED and everything is enumerated.
-            prune_active = (
-                math.isfinite(raw_chain_bound)
-                and raw_chain_bound >= 0.0
-                and all(math.isfinite(m) and m >= 0.0 for m in mains)
-            )
-        if prune_active:
-            chain_bound = _conservative(raw_chain_bound) + ROUNDING_ALLOWANCE
+    override = None if enemy.attribute is not None else ATTRIBUTE_BAND_MIDPOINT
+    try:
+        mains = [
+            servant_main(atlas, entry, enemy, attribute_override=override) for entry in roster
+        ]
+        raw_chain_bound = chain_upper_bound(atlas, roster)
+        prune_ok = True
+    except (KeyError, ValueError):
+        prune_ok = False
+    if prune_ok:
+        # The bound is only valid when the per-servant main terms and the
+        # chain bound are finite and nonnegative; otherwise pruning is
+        # DISABLED and everything is enumerated.
+        prune_active = (
+            math.isfinite(raw_chain_bound)
+            and raw_chain_bound >= 0.0
+            and all(math.isfinite(m) and m >= 0.0 for m in mains)
+        )
+    if prune_active:
+        chain_bound = _conservative(raw_chain_bound) + ROUNDING_ALLOWANCE
     stats["prune_active"] = prune_active
     top = []
     parked = []
@@ -370,4 +399,4 @@ def pruned_topk(atlas, roster, enemy, k, max_cost=None, required_class=None, sup
                     parked.append(ids)
                 else:
                     _insert(top, score, ids, k)
-    return [_row(item) for item in top], sorted(parked), stats
+    return [_row(item, enemy) for item in top], sorted(parked), stats

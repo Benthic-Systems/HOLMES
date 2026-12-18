@@ -177,7 +177,10 @@ class TestSyntheticSearchExperiment(unittest.TestCase):
     def test_no_ce_or_support_fields_are_emitted(self):
         top, _parked, _stats = experiment.pruned_topk(self.atlas, self.roster, ENEMY, 3)
         for row in top:
-            self.assertEqual(set(row), {"svt_ids", "o1"})
+            self.assertEqual(
+                set(row), {"svt_ids", "o1", "enemy_attribute", "attribute_band"}
+            )
+            self.assertFalse(any("ce" in key or "support" in key for key in row))
 
     def test_support_is_fixed_and_never_a_party_member(self):
         top, _parked, _stats = experiment.pruned_topk(
@@ -321,31 +324,50 @@ class TestSyntheticSearchExperiment(unittest.TestCase):
             ),
         )
 
-    def test_unknown_enemy_attribute_parks_every_party(self):
+    def test_unknown_enemy_attribute_uses_the_declared_band_midpoint(self):
         unknown = EnemyScenario("SYN-UNKNOWN", "berserker", None, "synthetic")
         top, parked = experiment.exhaustive_topk(self.atlas, self.roster, unknown, 3)
-        self.assertEqual(top, [])
-        self.assertEqual(len(parked), 20)  # C(6, 3)
-        top_pruned, parked_pruned, stats = experiment.pruned_topk(
+        self.assertTrue(top)
+        # Nothing parks merely because the enemy attribute is UNKNOWN.
+        self.assertEqual(parked, [])
+        for row in top:
+            self.assertEqual(row["enemy_attribute"], "UNKNOWN")
+            self.assertEqual(row["attribute_band"], [0.9, 1.0, 1.1])
+            party = tuple(entry for entry in self.roster if entry.svt_id in row["svt_ids"])
+            self.assertEqual(row["o1"], damage.turn_damage(self.atlas, party, unknown)["mean"])
+        top_pruned, parked_pruned, _stats = experiment.pruned_topk(
             self.atlas, self.roster, unknown, 3
         )
         self.assertEqual((top_pruned, parked_pruned), (top, parked))
-        self.assertFalse(stats["prune_active"])
+        known = experiment.exhaustive_topk(self.atlas, self.roster, ENEMY, 1)[0]
+        self.assertEqual(known[0]["enemy_attribute"], "human")
+        self.assertIsNone(known[0]["attribute_band"])
+
+    def test_pruned_matches_exhaustive_for_unknown_attribute(self):
+        unknown = EnemyScenario("SYN-UNKNOWN", "berserker", None, "synthetic")
+        for k in (1, 2, 3, 10):
+            with self.subTest(k=k):
+                reference = experiment.exhaustive_topk(self.atlas, self.roster, unknown, k)
+                pruned = experiment.pruned_topk(self.atlas, self.roster, unknown, k)
+                self.assertEqual(pruned[0], reference[0])
+                self.assertEqual(pruned[1], reference[1])
 
     def test_unknown_identity_is_parked_not_guessed(self):
         roster = experiment.make_roster(
             _roster() + (experiment.make_entry(1099, 12000, "moonCancer", "sky", ("arts",) * 5),)
         )
-        top, parked = experiment.exhaustive_topk(self.atlas, roster, ENEMY, 100)
-        self.assertTrue(parked)
-        for ids in parked:
-            self.assertIn(1099, ids)
-        for row in top:
-            self.assertNotIn(1099, row["svt_ids"])
-        top_pruned, parked_pruned, _stats = experiment.pruned_topk(
-            self.atlas, roster, ENEMY, 100
-        )
-        self.assertEqual((top_pruned, parked_pruned), (top, parked))
+        for enemy in (ENEMY, EnemyScenario("SYN-UNKNOWN", "berserker", None, "synthetic")):
+            with self.subTest(attribute=enemy.attribute):
+                top, parked = experiment.exhaustive_topk(self.atlas, roster, enemy, 100)
+                self.assertTrue(parked)
+                for ids in parked:
+                    self.assertIn(1099, ids)
+                for row in top:
+                    self.assertNotIn(1099, row["svt_ids"])
+                top_pruned, parked_pruned, _stats = experiment.pruned_topk(
+                    self.atlas, roster, enemy, 100
+                )
+                self.assertEqual((top_pruned, parked_pruned), (top, parked))
 
     def test_identical_scores_tie_break_is_deterministic(self):
         roster = experiment.make_roster(
@@ -464,11 +486,12 @@ class TestSyntheticSearchExperiment(unittest.TestCase):
         self.assertLess(old_bound(self.atlas, roster), damage.chain_term(self.atlas, winner))
 
     def test_scores_align_with_production_rounded_mean(self):
-        for party in combinations(self.roster, 3):
-            self.assertEqual(
-                experiment.party_score(self.atlas, party, ENEMY),
-                damage.turn_damage(self.atlas, party, ENEMY)["mean"],
-            )
+        for enemy in (ENEMY, EnemyScenario("SYN-UNKNOWN", "berserker", None, "synthetic")):
+            for party in combinations(self.roster, 3):
+                self.assertEqual(
+                    experiment.party_score(self.atlas, party, enemy),
+                    damage.turn_damage(self.atlas, party, enemy)["mean"],
+                )
 
     def test_reported_rounding_tie_matches_production_ranking(self):
         atlas = _LowRateAtlas()
@@ -494,6 +517,17 @@ class TestSyntheticSearchExperiment(unittest.TestCase):
         )
         self.assertEqual(
             [row["svt_ids"] for row in experiment.pruned_topk(atlas, roster, enemy, 2)[0]],
+            expected,
+        )
+        # Same tie under an UNKNOWN enemy attribute: the ranked mean uses the
+        # declared midpoint 1.0 (never an inferred attribute).
+        unknown = EnemyScenario("ROUND-U", "saber", None, "synthetic")
+        self.assertEqual(
+            [row["svt_ids"] for row in experiment.pruned_topk(atlas, roster, unknown, 2)[0]],
+            expected,
+        )
+        self.assertEqual(
+            [row["svt_ids"] for row in experiment.exhaustive_topk(atlas, roster, unknown, 2)[0]],
             expected,
         )
 
