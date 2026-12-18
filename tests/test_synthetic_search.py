@@ -131,6 +131,42 @@ class TestSyntheticSearchExperiment(unittest.TestCase):
         for row in top:
             self.assertEqual(row["svt_ids"], sorted(row["svt_ids"]))
 
+    def test_entrypoints_canonicalize_roster_order(self):
+        # Reported case: five identical entries, K=2. Any caller order must
+        # yield the same ascending-ID canonical tuples.
+        roster = experiment.make_roster(
+            [experiment.make_entry(i, 10000, "saber", "human", ("arts",) * 5) for i in range(1, 6)]
+        )
+        enemy = EnemyScenario("CANON", "saber", "human", "synthetic")
+        expected = [[1, 2, 3], [1, 2, 4]]
+        variants = (
+            roster,
+            roster[::-1],
+            tuple(roster[index] for index in (2, 0, 4, 1, 3)),
+        )
+        for variant in variants:
+            for function in (experiment.exhaustive_topk, experiment.pruned_topk):
+                result = function(self.atlas, variant, enemy, 2)[0]
+                self.assertEqual([row["svt_ids"] for row in result], expected)
+
+    def test_entrypoints_canonicalize_parked_outputs(self):
+        roster = experiment.make_roster(
+            [
+                experiment.make_entry(1, 1000, "rider", "sky", ("arts",) * 5),
+                experiment.make_entry(2, 1000, "archer", "human", ("arts",) * 5),
+                experiment.make_entry(3, 1000, "moonCancer", "sky", ("arts",) * 5),
+            ]
+        )
+        enemy = EnemyScenario("CANON", "saber", "human", "synthetic")
+        for variant in (roster, roster[::-1]):
+            top, parked = experiment.exhaustive_topk(self.atlas, variant, enemy, 5)
+            self.assertEqual(top, [])
+            self.assertEqual(parked, [(1, 2, 3)])
+            top_pruned, parked_pruned, _stats = experiment.pruned_topk(
+                self.atlas, variant, enemy, 5
+            )
+            self.assertEqual((top_pruned, parked_pruned), (top, parked))
+
     def test_no_ce_or_support_fields_are_emitted(self):
         top, _parked, _stats = experiment.pruned_topk(self.atlas, self.roster, ENEMY, 3)
         for row in top:

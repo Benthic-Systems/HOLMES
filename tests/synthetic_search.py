@@ -132,10 +132,15 @@ def _validate_entries(entries):
         raise SearchInputError("duplicate servant identity in the synthetic roster")
 
 
-def make_roster(entries):
-    """Validate and order a synthetic roster (fail-closed, ascending svtId)."""
+def _canonical_roster(entries):
+    """Validate entries and return them in the canonical ascending-svtId order."""
     _validate_entries(entries)
     return tuple(sorted(entries, key=lambda entry: entry.svt_id))
+
+
+def make_roster(entries):
+    """Validate and order a synthetic roster (fail-closed, ascending svtId)."""
+    return _canonical_roster(entries)
 
 
 def _check_constraints(k, max_cost, required_class, support):
@@ -271,7 +276,7 @@ def _row(item):
 def exhaustive_topk(atlas, roster, enemy, k, max_cost=None, required_class=None, support=None):
     """Reference: score every allowed combination, then rank and take top-K."""
     _check_constraints(k, max_cost, required_class, support)
-    _validate_entries(roster)
+    roster = _canonical_roster(roster)
     if k == 0:
         return [], []
     scored = []
@@ -292,7 +297,7 @@ def exhaustive_topk(atlas, roster, enemy, k, max_cost=None, required_class=None,
 def pruned_topk(atlas, roster, enemy, k, max_cost=None, required_class=None, support=None):
     """Same result as exhaustive_topk, with a safe prefix upper-bound prune."""
     _check_constraints(k, max_cost, required_class, support)
-    _validate_entries(roster)
+    roster = _canonical_roster(roster)
     stats = {"combinations": 0, "prefixes_visited": 0, "prefixes_pruned": 0, "prune_active": False}
     if k == 0:
         return [], [], stats
