@@ -7,6 +7,7 @@ from holmes import damage
 from holmes.atlas import AtlasSnapshot
 from holmes.gate import GATE_CONSTANTS, _synthetic_party
 from holmes.model import EnemyScenario, ServantSlot
+from tests.synthetic_atlas import SyntheticAtlas
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.path.join(REPO_ROOT, "config", "example.json")
@@ -304,13 +305,13 @@ class TestDamageModel(unittest.TestCase):
         self.assertEqual(before, after)
 
 
-@unittest.skipUnless(_data_available(), "frozen Atlas snapshot not available on this host")
-class TestOrderedDrawOracle(unittest.TestCase):
-    """Independent enumeration of ordered draws from a synthetic 15-card deck."""
+class _OrderedDrawOracleCases:
+    """Shared ordered-draw oracle cases; subclasses supply ``atlas``.
 
-    @classmethod
-    def setUpClass(cls):
-        cls.atlas = _load_atlas()
+    Not a TestCase itself, so it is never collected on its own.
+    """
+
+    atlas = None
 
     def test_main_term_matches_ordered_draw_enumeration(self):
         party = _heterogeneous_party()
@@ -360,6 +361,25 @@ class TestOrderedDrawOracle(unittest.TestCase):
                 self.assertGreater(approximation, exact, "B=%d" % count)
             else:
                 self.assertAlmostEqual(approximation, exact, places=12, msg="B=%d" % count)
+
+
+@unittest.skipUnless(_data_available(), "frozen Atlas snapshot not available on this host")
+class TestOrderedDrawOracle(_OrderedDrawOracleCases, unittest.TestCase):
+    """Oracle against the FROZEN Atlas snapshot (the V4/V5 evidence line)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.atlas = _load_atlas()
+
+
+class TestOrderedDrawOracleSynthetic(_OrderedDrawOracleCases, unittest.TestCase):
+    """The same oracle against the EXPLICITLY SYNTHETIC Atlas test double.
+
+    Runs on any host: no frozen snapshot is read. This is NOT V4 evidence and
+    its values are never compared with the frozen snapshot.
+    """
+
+    atlas = SyntheticAtlas()
 
 
 if __name__ == "__main__":
