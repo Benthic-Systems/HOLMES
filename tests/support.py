@@ -47,9 +47,10 @@ def requires_frozen_data(available, reason):
 
     In strict mode a decorated class is not skipped: a ``setUp`` that fails
     is injected so every test in the class reports a failure instead of a
-    skip. (None of the decorated classes defines its own ``setUp``; in
-    strict mode a clear failure is preferred over running against missing
-    data anyway.)
+    skip. A ``setUp`` the class already defines (or inherits) is PRESERVED:
+    it runs first, then the strict failure is raised, so its behaviour and
+    side effects are unchanged. If the preserved ``setUp`` raises, that error
+    is reported as usual - the run fails either way.
     """
 
     def decorate(obj):
@@ -58,8 +59,11 @@ def requires_frozen_data(available, reason):
         if not strict_mode():
             return unittest.skip(reason)(obj)
         if isinstance(obj, type):
+            original_setup = getattr(obj, "setUp", None)
 
             def setUp(self):
+                if original_setup is not None:
+                    original_setup(self)
                 self.fail(_strict_message(reason))
 
             obj.setUp = setUp
