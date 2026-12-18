@@ -35,17 +35,31 @@ class TestStrictModeParsing(unittest.TestCase):
                 self.assertFalse(support.strict_mode(), value)
 
 
-def _run_probe_class(strict):
-    """Decorate a probe TestCase under the given mode and run it."""
+def _run_probe_class(strict, order=None):
+    """Decorate a probe TestCase under the given mode and run it.
+
+    When ``order`` is given, the probe class defines its OWN ``setUp`` that
+    records "setUp" into it (the test body records "test"), so callers can
+    check execution order as well as the outcome.
+    """
     env = {support.STRICT_ENV: "1"} if strict else {}
     with mock.patch.dict(os.environ, env, clear=False):
         if not strict:
             os.environ.pop(support.STRICT_ENV, None)
 
-        @support.requires_frozen_data(False, "frozen data missing (test double)")
-        class Probe(unittest.TestCase):
-            def test_probe(self):
-                self.assertTrue(True)
+        if order is None:
+            @support.requires_frozen_data(False, "frozen data missing (test double)")
+            class Probe(unittest.TestCase):
+                def test_probe(self):
+                    self.assertTrue(True)
+        else:
+            @support.requires_frozen_data(False, "frozen data missing (test double)")
+            class Probe(unittest.TestCase):
+                def setUp(self):
+                    order.append("setUp")
+
+                def test_probe(self):
+                    order.append("test")
 
         result = unittest.TestResult()
         unittest.defaultTestLoader.loadTestsFromTestCase(Probe).run(result)
@@ -81,6 +95,136 @@ class TestRequiresFrozenDataBehavior(unittest.TestCase):
                     (0, 0, 0),
                     strict,
                 )
+
+
+class TestStrictModePreservesExistingSetUp(unittest.TestCase):
+    """The strict failure is chained AFTER a class's own setUp, never replaces it."""
+
+    def test_class_with_own_setup_runs_it_before_failing(self):
+        order = []
+        result = _run_probe_class(strict=True, order=order)
+        self.assertEqual((len(result.skipped), len(result.failures), len(result.errors)), (0, 1, 0))
+        self.assertIn("strict mode", result.failures[0][1])
+        # The class's own setUp ran; the test body never did.
+        self.assertEqual(order, ["setUp"])
+
+    def test_class_with_own_setup_is_skipped_without_running_it_by_default(self):
+        order = []
+        result = _run_probe_class(strict=False, order=order)
+        self.assertEqual((len(result.skipped), len(result.failures), len(result.errors)), (1, 0, 0))
+        self.assertEqual(order, [])
+
+    def test_class_without_own_setup_still_fails(self):
+        result = _run_probe_class(strict=True)
+        self.assertEqual((len(result.skipped), len(result.failures), len(result.errors)), (0, 1, 0))
+        self.assertIn("strict mode", result.failures[0][1])
+
+    def test_failure_names_the_missing_fixture_and_the_remedy(self):
+        order = []
+        result = _run_probe_class(strict=True, order=order)
+        message = result.failures[0][1]
+        self.assertIn("frozen data missing (test double)", message)
+        self.assertIn("Point HOLMES_CONFIG", message)
+        self.assertIn("HOLMES_STRICT", message)
+
+    def test_error_in_existing_setup_is_not_swallowed(self):
+        with mock.patch.dict(os.environ, {support.STRICT_ENV: "1"}, clear=False):
+
+            @support.requires_frozen_data(False, "frozen data missing (test double)")
+            class Probe(unittest.TestCase):
+                def setUp(self):
+                    raise RuntimeError("original setUp error")
+
+                def test_probe(self):
+                    pass
+
+            result = unittest.TestResult()
+            unittest.defaultTestLoader.loadTestsFromTestCase(Probe).run(result)
+            self.assertEqual((len(result.failures), len(result.errors)), (0, 1))
+            self.assertIn("original setUp error", result.errors[0][1])
+
+    def test_inherited_setup_runs_once_before_failing(self):
+        order = []
+        with mock.patch.dict(os.environ, {support.STRICT_ENV: "1"}, clear=False):
+
+            class Base(unittest.TestCase):
+                def setUp(self):
+                    order.append("base")
+
+                def test_probe(self):
+                    order.append("test")
+
+            @support.requires_frozen_data(False, "frozen data missing (test double)")
+            class Sub(Base):
+                pass
+
+            result = unittest.TestResult()
+            unittest.defaultTestLoader.loadTestsFromTestCase(Sub).run(result)
+        self.assertEqual((len(result.failures), len(result.errors)), (1, 0))
+        self.assertEqual(order, ["base"])  # inherited setUp ran once; test body never
+
+    def test_decorated_base_and_subclass_run_setup_once(self):
+        order = []
+        with mock.patch.dict(os.environ, {support.STRICT_ENV: "1"}, clear=False):
+
+            @support.requires_frozen_data(False, "frozen data missing (base)")
+            class Base(unittest.TestCase):
+                def setUp(self):
+                    order.append("base")
+
+                def test_probe(self):
+                    order.append("test")
+
+            @support.requires_frozen_data(False, "frozen data missing (sub)")
+            class Sub(Base):
+                def setUp(self):
+                    order.append("sub")
+                    super().setUp()
+
+            result = unittest.TestResult()
+            unittest.defaultTestLoader.loadTestsFromTestCase(Sub).run(result)
+        self.assertEqual((len(result.failures), len(result.errors)), (1, 0))
+        # Each setUp ran exactly once, in order; the test body never ran.
+        self.assertEqual(order, ["sub", "base"])
+
+    def test_double_decoration_runs_setup_once(self):
+        order = []
+        with mock.patch.dict(os.environ, {support.STRICT_ENV: "1"}, clear=False):
+
+            class Probe(unittest.TestCase):
+                def setUp(self):
+                    order.append("setup")
+
+                def test_probe(self):
+                    order.append("test")
+
+            Decorated = support.requires_frozen_data(False, "first")(Probe)
+            Decorated = support.requires_frozen_data(False, "second")(Decorated)
+
+            result = unittest.TestResult()
+            unittest.defaultTestLoader.loadTestsFromTestCase(Decorated).run(result)
+        self.assertEqual((len(result.failures), len(result.errors)), (1, 0))
+        self.assertEqual(order, ["setup"])  # the original setUp ran exactly once
+
+    def test_skiptest_in_existing_setup_becomes_a_strict_failure(self):
+        with mock.patch.dict(os.environ, {support.STRICT_ENV: "1"}, clear=False):
+
+            @support.requires_frozen_data(False, "frozen data missing (test double)")
+            class Probe(unittest.TestCase):
+                def setUp(self):
+                    self.skipTest("no data here")
+
+                def test_probe(self):
+                    pass
+
+            result = unittest.TestResult()
+            unittest.defaultTestLoader.loadTestsFromTestCase(Probe).run(result)
+        self.assertEqual(
+            (len(result.skipped), len(result.failures), len(result.errors)), (0, 1, 0)
+        )
+        message = result.failures[0][1]
+        self.assertIn("strict mode", message)
+        self.assertIn("no data here", message)  # the original skip reason is kept
 
 
 class TestStrictModeEndToEnd(unittest.TestCase):
