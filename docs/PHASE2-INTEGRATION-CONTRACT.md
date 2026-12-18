@@ -207,7 +207,10 @@ parked list. Any claimed-but-unverifiable link is a refusal, never ignored.
 counts in the export reconcile with a capture-time record that the export
 alone could not have produced. It does NOT prove the attestation truthful -
 that rests on SAINTGRAPH's capture process and on the ledger's external
-anchor (its committed history), which HOLMES cannot verify. It does NOT
+anchor (its committed history), which HOLMES cannot verify. Hash chaining
+establishes internal consistency only: HOLMES cannot verify that the counts
+were recorded before the export, and a coordinated manifest/ledger rewrite
+can pass without a trusted external anchor. It does NOT
 prove the UI enumeration was correct, and it does NOT resolve any identity
 or CE question: unknown identity fields stay U/null and CE fields stay
 UNKNOWN behind their own Phase 0.

@@ -658,6 +658,30 @@ class TestCaptureCountAttestation(unittest.TestCase):
                 mock_export.load_export_dir(root, attestation_path=ledger)
             self.assertIn("chain broken", " ".join(ctx.exception.reasons))
 
+    def test_duplicate_pinned_line_refused(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as ledger_root:
+            _, line, _ = self._complete_export(root, ledger_root)
+            ledger = _write_attestation_ledger(ledger_root, [line, line])
+            with self.assertRaises(mock_export.ExportNotVerified) as ctx:
+                mock_export.load_export_dir(root, attestation_path=ledger)
+            joined = " ".join(ctx.exception.reasons)
+            self.assertIn("appears 2 times in the ledger: the link is ambiguous", joined)
+            self.assertIn("chain broken", joined)
+
+    def test_malformed_ledger_lines_refused(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as ledger_root:
+            _, line, _ = self._complete_export(root, ledger_root)
+            path = os.path.join(ledger_root, "capture-attestations.jsonl")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(line, sort_keys=True) + "\n")
+                fh.write("42\n")  # valid JSON, but not an object
+                fh.write("{not json\n")  # not usable JSON at all
+            with self.assertRaises(mock_export.ExportNotVerified) as ctx:
+                mock_export.load_export_dir(root, attestation_path=path)
+            joined = " ".join(ctx.exception.reasons)
+            self.assertIn("is not an object", joined)
+            self.assertIn("is not usable JSON", joined)
+
     def test_ledger_inside_export_dir_refused(self):
         with tempfile.TemporaryDirectory() as root:
             synthetic_bundle.build_bundle(root)
