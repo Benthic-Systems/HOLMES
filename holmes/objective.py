@@ -27,6 +27,37 @@ OBJECTIVE_NAME = "Expected damage per turn"
 DECISION_DATE = "2026-12-16"
 DECISION_SOURCE = 'user reply "o1" to the objective candidates O1-O5'
 
+# The tie-break HOLMES actually implements (spec 4.4 item 3). The in-game
+# servant-list ID system and sort direction are NOT resolved (SAINTGRAPH G-H).
+TIE_BREAK_ID_SYSTEM = "svtId"
+TIE_BREAK_DIRECTION = "ascending"
+
+
+def ranking_policy():
+    """Declared ranking policy, including the IMPLEMENTED tie-break system.
+
+    Only the HOLMES-side tie-break is reported as implemented: svtId
+    ascending. The in-game list's ID system (collectionNo vs svtId) and sort
+    direction remain UNRESOLVED (SAINTGRAPH G-H), and the two ID systems are
+    never equated.
+    """
+    return {
+        "primary": "O1 mean descending",
+        "tie_break": {
+            "id_system": TIE_BREAK_ID_SYSTEM,
+            "direction": TIE_BREAK_DIRECTION,
+            "status": "IMPLEMENTED",
+        },
+        "in_game_list_order": {
+            "id_system": "UNRESOLVED",
+            "direction": "UNRESOLVED",
+            "status": "UNKNOWN (SAINTGRAPH G-H)",
+            "note": "collectionNo vs svtId and the sort direction are unresolved; "
+            "the two ID systems are never equated",
+        },
+        "unknown_and_fail_rank_after_pass": True,
+    }
+
 
 class UnsupportedObjective(Exception):
     """Only O1 is declared; no weighted sum has been adopted."""

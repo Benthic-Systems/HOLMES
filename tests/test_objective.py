@@ -9,9 +9,12 @@ from holmes.objective import (
     DECISION_DATE,
     OBJECTIVE_ID,
     OBJECTIVE_NAME,
+    TIE_BREAK_DIRECTION,
+    TIE_BREAK_ID_SYSTEM,
     UnsupportedObjective,
     check_objective,
     rank,
+    ranking_policy,
     score_composition,
 )
 from holmes.model import CompositionResult, EnemyScenario
@@ -100,6 +103,22 @@ class TestRanking(unittest.TestCase):
         # svtId tuple ascending (B starts with 105900 < A's 403700); D is UNKNOWN.
         self.assertEqual(first, ["C", "B", "A", "D"])
 
+    def test_policy_reports_only_the_implemented_tie_break(self):
+        policy = ranking_policy()
+        self.assertEqual(
+            policy["tie_break"],
+            {"id_system": TIE_BREAK_ID_SYSTEM, "direction": TIE_BREAK_DIRECTION, "status": "IMPLEMENTED"},
+        )
+        self.assertEqual(policy["tie_break"]["id_system"], "svtId")
+        self.assertEqual(policy["tie_break"]["direction"], "ascending")
+        in_game = policy["in_game_list_order"]
+        self.assertEqual(in_game["id_system"], "UNRESOLVED")
+        self.assertEqual(in_game["direction"], "UNRESOLVED")
+        self.assertIn("G-H", in_game["status"])
+        # The in-game order is never equated with the implemented tie-break.
+        self.assertNotEqual(in_game["id_system"], policy["tie_break"]["id_system"])
+        self.assertTrue(policy["unknown_and_fail_rank_after_pass"])
+
 
 @unittest.skipUnless(_data_available(), "frozen Atlas snapshot not available on this host")
 class TestO1OnFrozenData(unittest.TestCase):
@@ -180,6 +199,16 @@ class TestO1OnFrozenData(unittest.TestCase):
             ]
         )
         means = [r.o1["mean"] for r in results]
+        self.assertEqual(means, sorted(means, reverse=True))
+
+    def test_run_output_reports_ranking_policy_and_tie_break_key(self):
+        from holmes.cli import compute_run
+
+        output = compute_run(self.config, self.atlas, self.roster)
+        self.assertEqual(output["ranking_policy"], ranking_policy())
+        for row in output["ranking"]:
+            self.assertEqual(len(row["svt_ids"]), 3)
+        means = [row["o1_mean"] for row in output["ranking"] if row["o1_mean"] is not None]
         self.assertEqual(means, sorted(means, reverse=True))
 
     def test_unknown_class_yields_unknown_verdict(self):

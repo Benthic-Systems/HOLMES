@@ -34,6 +34,7 @@ from .objective import (
     OBJECTIVE_ID,
     OBJECTIVE_NAME,
     check_objective,
+    ranking_policy,
 )
 from .roster import load_roster
 
@@ -97,10 +98,15 @@ def compute_run(config, atlas, roster):
         ],
         "results": [result.as_dict() for result in results],
         "ranking": [
-            {"composition_id": result.composition_id, "verdict": result.verdict,
-             "o1_mean": result.o1["mean"] if result.o1 else None}
+            {
+                "composition_id": result.composition_id,
+                "verdict": result.verdict,
+                "o1_mean": result.o1["mean"] if result.o1 else None,
+                "svt_ids": list(result.svt_ids),
+            }
             for result in results
         ],
+        "ranking_policy": ranking_policy(),
         "non_claims": [
             "no performance/FPS/stable-30/gauge/A-vs-B/promotion claim",
             "gauge restated only and unchanged: confidence 10% (6-25), score 45/100, "
