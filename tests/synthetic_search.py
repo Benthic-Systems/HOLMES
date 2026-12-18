@@ -113,14 +113,41 @@ def party_score(atlas, party, enemy):
         return None
 
 
-def chain_upper_bound(roster):
+def chain_upper_bound(atlas, roster):
     """Safe upper bound of the Buster-chain term for any 3-party of the roster.
 
-    chain = 0.6 * S * B^2 / 3375 with S = Buster ATK sum and B <= 15:
-    chain <= 0.6 * (3 * max_atk) * 225 / 3375 = 0.12 * max_atk.
+    chain = rate * 3 * (S/B) * (B/15)^3 = rate * 3 * S * B^2 / 3375
+    with S = Buster ATK sum and B = Buster card count of the party. A party has
+    at most 15 cards, so B <= b_max and S <= the sum of the b_max largest
+    Buster-card ATK values in the roster; the term is monotone increasing in
+    both S and B (B >= 0). Hence
+
+        chain <= rate * 3 * s_max * b_max^2 / 3375
+
+    For the recorded rate 0.2 and b_max = 15 this is 0.04 * s_max, and at most
+    0.6 * max ATK when all 15 cards are max-ATK Busters - NOT 0.12 * max ATK
+    (which wrongly assumed S <= 3 * max ATK; a party has up to 15 cards).
     """
-    max_atk = max((entry.atk_displayed for entry in roster), default=0)
-    return 0.12 * max_atk
+    rate = atlas.constant("CHAINBONUS_BUSTER_RATE") / 1000.0
+    buster_atks = sorted(
+        (entry.atk_displayed for entry in roster for card in entry.cards if card == "buster"),
+        reverse=True,
+    )
+    if not buster_atks:
+        return 0.0
+    b_max = min(15, len(buster_atks))
+    s_max = sum(buster_atks[:b_max])
+    return rate * 3.0 * s_max * (b_max ** 2) / 3375.0
+
+
+# Relative + absolute slack applied to the prune bound so float rounding in
+# the bound (summed in a different order than damage.main_term) can never drop
+# a true winner or tie. The prune test stays STRICT (<), so ties are kept.
+ROUNDING_MARGIN = 1e-9
+
+
+def _conservative(value):
+    return value * (1.0 + ROUNDING_MARGIN) + ROUNDING_MARGIN
 
 
 def _key(item):
@@ -189,7 +216,7 @@ def pruned_topk(atlas, roster, enemy, k, max_cost=None, required_class=None, sup
         # enumerated and parked by party_score.
         mains = [0.0] * n
         prune_active = False
-    chain_bound = chain_upper_bound(roster)
+    chain_bound = _conservative(chain_upper_bound(atlas, roster))
     stats["prune_active"] = prune_active
     top = []
     parked = []

@@ -6,6 +6,7 @@ the experiment's control flow (only the O1 arithmetic is used read-only for
 scoring).
 """
 
+import random
 import unittest
 from itertools import combinations
 
@@ -15,6 +16,44 @@ from tests import synthetic_search as experiment
 from tests.synthetic_atlas import SyntheticAtlas
 
 ENEMY = EnemyScenario("SYN-BERSERKER", "berserker", "human", "synthetic")
+
+CLASSES = ["saber", "archer", "lancer", "rider", "caster", "berserker"]
+ATTRIBUTES = ["human", "sky", "earth", "star", "beast"]
+CARD_TYPES = ["buster", "arts", "quick"]
+
+
+class _VaryingRateAtlas(SyntheticAtlas):
+    """Synthetic double with an overridable Buster-chain rate."""
+
+    def __init__(self, rate):
+        self.rate = rate
+
+    def constant(self, name):
+        if name == "CHAINBONUS_BUSTER_RATE":
+            return self.rate
+        return super().constant(name)
+
+
+def _seeded_case(case_index, seed=4312):
+    """Replay the documented seeded generator up to ``case_index`` (0-based).
+
+    The rng call order that produced the originally reported case-52 numbers
+    is not recorded, so this is a reconstruction of the documented recipe
+    (8 entries; ATK 1000..29999, class/attribute/card choices from the listed
+    sets), not a byte-for-byte replay of that report.
+    """
+    rng = random.Random(seed)
+    roster = None
+    for _ in range(case_index + 1):
+        entries = []
+        for index in range(8):
+            atk = rng.randrange(1000, 30000)
+            class_name = rng.choice(CLASSES)
+            attribute = rng.choice(ATTRIBUTES)
+            cards = [rng.choice(CARD_TYPES) for _ in range(5)]
+            entries.append(experiment.make_entry(index, atk, class_name, attribute, cards))
+        roster = experiment.make_roster(entries)
+    return roster
 
 
 def _roster():
@@ -180,6 +219,54 @@ class TestSyntheticSearchExperiment(unittest.TestCase):
         self.assertEqual((top, parked), (top_reference, parked_reference))
         self.assertTrue(stats["prune_active"])
         self.assertGreater(stats["prefixes_pruned"], 0)
+
+    def test_chain_upper_bound_covers_an_all_buster_party(self):
+        roster = experiment.make_roster(
+            [
+                experiment.make_entry(index, 30000, "rider", "sky", ("buster",) * 5)
+                for index in (1, 2, 3)
+            ]
+        )
+        chain = damage.chain_term(self.atlas, roster)
+        bound = experiment.chain_upper_bound(self.atlas, roster)
+        self.assertAlmostEqual(chain, 0.6 * 30000, places=9)
+        self.assertGreaterEqual(bound, chain)
+        # The old 0.12 * max-ATK assumption is NOT a bound for 15 Buster cards.
+        self.assertGreater(chain, 0.12 * 30000)
+
+    def test_chain_upper_bound_covers_every_party_on_seeded_rosters(self):
+        for case_index in range(60):
+            roster = _seeded_case(case_index)
+            bound = experiment.chain_upper_bound(self.atlas, roster)
+            for party in combinations(roster, 3):
+                self.assertGreaterEqual(
+                    bound, damage.chain_term(self.atlas, party), case_index
+                )
+            for k in (1, 2, 3):
+                self.assertEqual(
+                    experiment.pruned_topk(self.atlas, roster, ENEMY, k)[0],
+                    experiment.exhaustive_topk(self.atlas, roster, ENEMY, k)[0],
+                    (case_index, k),
+                )
+
+    def test_chain_upper_bound_scales_with_the_atlas_rate(self):
+        roster = _roster()
+        for rate in (0, 100, 200, 300, 500, 1000):
+            atlas = _VaryingRateAtlas(rate)
+            bound = experiment.chain_upper_bound(atlas, roster)
+            for party in combinations(roster, 3):
+                self.assertGreaterEqual(bound, damage.chain_term(atlas, party), rate)
+
+    def test_seeded_regression_for_the_reported_defect_class(self):
+        # With the old bound, this seeded case's K=3 pruned list omitted the
+        # true third [1, 5, 7]. The exact reported case-52 numbers came from
+        # an rng call order that is not recorded, so they are not reproduced
+        # here; this is the same defect class from the same seed.
+        roster = _seeded_case(125)
+        top, _parked = experiment.exhaustive_topk(self.atlas, roster, ENEMY, 3)
+        pruned, _p, _s = experiment.pruned_topk(self.atlas, roster, ENEMY, 3)
+        self.assertEqual(pruned, top)
+        self.assertIn([1, 5, 7], [row["svt_ids"] for row in pruned])
 
 
 if __name__ == "__main__":
