@@ -44,6 +44,17 @@ Fail-closed rules (contract sections 3-8):
   ``COUNTS_UNVERIFIED``, and the explicit mode (``require_completeness=True``)
   refuses anything but fully declared, valid and matching counts for both
   servants and equips - agreement only, never proven completeness.
+* capture completeness is ATTESTED, never proven. A manifest count can be
+  rewritten together with the files it describes, so the stronger class is a
+  capture-time attestation recorded by the producer BEFORE the export files
+  were written, kept in an append-only hash-chained ledger OUTSIDE the export
+  directory, and pinned by the manifest. HOLMES verifies the link (pinned
+  self-hash present exactly once, run id match), the line's own integrity and
+  the reconciliation (exported + parked == enumerated per category). It
+  cannot prove the attestation truthful: that rests on the producer's capture
+  process and the ledger's external anchor. A linked attestation is therefore
+  labelled ``ATTESTATION_LINKED`` - attested capture completeness, never a
+  gate pass and never an identity claim.
 
 No performance, FPS, gauge or A-vs-B claim is made here.
 """
@@ -106,6 +117,15 @@ EXPECTED_COUNT_KEYS = ("servants", "equips")
 COUNTS_AGREE = "COUNTS_AGREE"
 COUNTS_UNVERIFIED = "COUNTS_UNVERIFIED"
 
+# Capture-time count attestation (contract section 4.4). SAINTGRAPH records the
+# counts it ENUMERATED from the UI, before writing the export files, into an
+# append-only hash-chained ledger kept outside the export directory; the
+# manifest pins one ledger line by its canonical self-hash. HOLMES verifies the
+# LINK and the reconciliation only - never the truth of the capture.
+ATTESTATION_VERSION = "saintgraph-capture-attestation/1"
+ATTESTATION_NONE = "ATTESTATION_NONE"
+ATTESTATION_LINKED = "ATTESTATION_LINKED"
+
 
 class ExportNotVerified(Exception):
     """The synthetic export does not satisfy the contract. Carries reasons."""
@@ -125,6 +145,7 @@ class VerifiedExport:
     equips: tuple
     waived_gates: tuple
     count_agreement: str = COUNTS_UNVERIFIED
+    capture_attestation: str = ATTESTATION_NONE
 
     def is_real_integration(self):
         """Never: this adapter is synthetic-only and Phase 2 stays BLOCKED."""
@@ -139,6 +160,34 @@ class VerifiedExport:
         count set was declared) - never that records are known to be missing.
         """
         return self.count_agreement == COUNTS_AGREE
+
+    def capture_attested(self):
+        """True only when a capture-time attestation was linked and reconciled.
+
+        Attested, not proven: HOLMES verifies that the attestation line is
+        pinned by the manifest, present exactly once in the SEPARATELY
+        delivered ledger, hash-valid, and that its counts reconcile with the
+        exported and parked records. It cannot establish that the attestation
+        itself is truthful - that rests on SAINTGRAPH's capture process and
+        the ledger's external anchor. False means no attestation was linked -
+        never that the capture is known to be incomplete.
+        """
+        return self.capture_attestation == ATTESTATION_LINKED
+
+
+def attestation_digest(attestation):
+    """Canonical self-hash of one attestation line (contract section 4.4).
+
+    SHA-256 over the UTF-8 canonical JSON (sorted keys, compact separators,
+    ASCII) of the object WITHOUT its ``attestation_sha256`` member, uppercase
+    hex. Producer and consumer must compute the same digest, so this rule is
+    part of the contract, not an implementation detail.
+    """
+    payload = {
+        key: value for key, value in attestation.items() if key != "attestation_sha256"
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest().upper()
 
 
 def _is_hex64(value):
@@ -508,6 +557,199 @@ def _check_expected_counts(manifest, servant_records, equip_records, reasons, re
     return COUNTS_AGREE if agreed else COUNTS_UNVERIFIED
 
 
+def _verify_attestation_ledger(attestations, reasons):
+    """Check every ledger line's self-hash and the prev-hash chain.
+
+    Returns the lines that are objects, in order. A malformed or tampered line
+    is a refusal: the ledger is an evidence artifact and is never repaired.
+    The chain check proves internal consistency only - a ledger rewritten as a
+    whole is consistent again, which is why the contract requires an external
+    anchor (the producer's committed ledger) that HOLMES cannot verify here.
+    """
+    lines = []
+    for index, line in enumerate(attestations):
+        if not isinstance(line, dict):
+            reasons.append("capture attestation line %d is not an object" % index)
+            lines.append(None)
+            continue
+        stored = line.get("attestation_sha256")
+        if not _is_hex64(stored) or stored.upper() != attestation_digest(line):
+            reasons.append(
+                "capture attestation line %d self-hash does not match its content" % index
+            )
+        if index == 0:
+            if line.get("prev_attestation_sha256") is not None:
+                reasons.append(
+                    "capture attestation line 0 must start the chain "
+                    "(prev_attestation_sha256 null), got %r"
+                    % (line.get("prev_attestation_sha256"),)
+                )
+        else:
+            previous = lines[index - 1]
+            expected_prev = (
+                previous.get("attestation_sha256") if isinstance(previous, dict) else None
+            )
+            if line.get("prev_attestation_sha256") != expected_prev:
+                reasons.append(
+                    "capture attestation chain broken at line %d: "
+                    "prev_attestation_sha256 %r != previous line hash %r"
+                    % (index, line.get("prev_attestation_sha256"), expected_prev)
+                )
+        lines.append(line)
+    return [line for line in lines if isinstance(line, dict)]
+
+
+def _check_capture_attestation(
+    manifest, servant_records, equip_records, attestations, reasons, required=False
+):
+    """Link and reconcile a capture-time count attestation (contract 4.4).
+
+    The manifest pins one ledger line by ``attestation_sha256``; the ledger is
+    delivered SEPARATELY from the export, so rewriting the export's manifest
+    and counts cannot rewrite the capture-time record. Returns
+    ``ATTESTATION_LINKED`` only when the link verifies and the line's counts
+    reconcile (exported + parked == enumerated per category), else
+    ``ATTESTATION_NONE``. A link that is claimed but cannot be verified is a
+    refusal, never ignored.
+    """
+    if not isinstance(manifest, dict):
+        return ATTESTATION_NONE
+    reference = manifest.get("capture_attestation")
+    if reference is None:
+        if required:
+            reasons.append(
+                "capture attestation is required but the manifest declares no "
+                "capture_attestation reference"
+            )
+        if attestations is not None:
+            reasons.append(
+                "an attestation ledger was supplied but the manifest does not "
+                "reference one: it cannot be linked to this export"
+            )
+        return ATTESTATION_NONE
+    if not isinstance(reference, dict):
+        reasons.append("manifest capture_attestation must be an object")
+        return ATTESTATION_NONE
+    ok = True
+    ref_run_id = reference.get("run_id")
+    ref_sha = reference.get("attestation_sha256")
+    if not _non_empty_str(ref_run_id):
+        reasons.append("manifest capture_attestation.run_id is missing or empty")
+        ok = False
+    if ref_run_id != manifest.get("run_id"):
+        reasons.append(
+            "manifest capture_attestation.run_id %r does not match manifest run_id %r"
+            % (ref_run_id, manifest.get("run_id"))
+        )
+        ok = False
+    if not _is_hex64(ref_sha):
+        reasons.append(
+            "manifest capture_attestation.attestation_sha256 must be a 64-hex SHA-256"
+        )
+        return ATTESTATION_NONE
+    if attestations is None:
+        reasons.append(
+            "manifest references capture attestation %s but no attestation ledger "
+            "was supplied: a referenced attestation is verified, never ignored" % ref_sha
+        )
+        return ATTESTATION_NONE
+    lines = _verify_attestation_ledger(attestations, reasons)
+    matches = [
+        line
+        for line in lines
+        if isinstance(line.get("attestation_sha256"), str)
+        and line["attestation_sha256"].upper() == ref_sha.upper()
+    ]
+    if not matches:
+        reasons.append(
+            "manifest references capture attestation %s but no line in the supplied "
+            "ledger carries that self-hash" % ref_sha
+        )
+        return ATTESTATION_NONE
+    if len(matches) > 1:
+        reasons.append(
+            "capture attestation %s appears %d times in the ledger: the link is ambiguous"
+            % (ref_sha, len(matches))
+        )
+        return ATTESTATION_NONE
+    line = matches[0]
+    if line.get("attestation_version") != ATTESTATION_VERSION:
+        reasons.append(
+            "capture attestation version %r is not accepted (accepted: %r)"
+            % (line.get("attestation_version"), ATTESTATION_VERSION)
+        )
+        ok = False
+    if line.get("run_id") != ref_run_id:
+        reasons.append(
+            "capture attestation run_id %r does not match the manifest reference %r"
+            % (line.get("run_id"), ref_run_id)
+        )
+        ok = False
+    if not _non_empty_str(line.get("counts_recorded_at")):
+        reasons.append("capture attestation counts_recorded_at is missing or empty")
+        ok = False
+    method = line.get("counting_method")
+    if not isinstance(method, dict):
+        reasons.append(
+            "capture attestation counting_method must be an object describing how "
+            "the counts were obtained"
+        )
+        ok = False
+    else:
+        if not _non_empty_str(method.get("source")):
+            reasons.append("capture attestation counting_method.source is missing or empty")
+            ok = False
+        excluded = method.get("excluded_categories")
+        if not isinstance(excluded, list) or any(
+            not isinstance(item, str) or not item.strip() for item in excluded
+        ):
+            reasons.append(
+                "capture attestation counting_method.excluded_categories must be a "
+                "list of non-empty strings"
+            )
+            ok = False
+    parked = manifest.get("parked")
+    parked_count = len(parked) if isinstance(parked, list) else 0
+    accounted_parks = 0
+    for key, parsed in (("servants", len(servant_records)), ("equips", len(equip_records))):
+        total = line.get("%s_count" % key)
+        parked_value = line.get("parked_%s" % key)
+        if not _is_int(total) or total < 0:
+            reasons.append(
+                "capture attestation %s_count must be a non-negative integer, got %r"
+                % (key, total)
+            )
+            ok = False
+            continue
+        if not _is_int(parked_value) or parked_value < 0:
+            reasons.append(
+                "capture attestation parked_%s must be a non-negative integer, got %r"
+                % (key, parked_value)
+            )
+            ok = False
+            continue
+        accounted_parks += parked_value
+        if parsed + parked_value != total:
+            direction = (
+                "the export is incomplete relative to the capture"
+                if parsed + parked_value < total
+                else "the export has more entries than the capture enumerated"
+            )
+            reasons.append(
+                "capture attestation: %s_count=%d enumerated at capture, %d exported + "
+                "%d parked = %d accounted (%s)"
+                % (key, total, parsed, parked_value, parsed + parked_value, direction)
+            )
+            ok = False
+    if accounted_parks != parked_count:
+        reasons.append(
+            "capture attestation parks %d entry(ies) but the manifest parked list has "
+            "%d: every park must be attested and listed" % (accounted_parks, parked_count)
+        )
+        ok = False
+    return ATTESTATION_LINKED if ok else ATTESTATION_NONE
+
+
 def _check_record_identity(accepted, servant_records, reasons):
     """Duplicate and collection_no consistency checks: IDs and indices included.
 
@@ -561,7 +803,14 @@ def _check_record_identity(accepted, servant_records, reasons):
             )
 
 
-def validate_export(manifest, servant_records, equip_records=(), require_completeness=False):
+def validate_export(
+    manifest,
+    servant_records,
+    equip_records=(),
+    require_completeness=False,
+    capture_attestation=None,
+    require_attestation=False,
+):
     """Validate a synthetic export in memory. Raises ExportNotVerified.
 
     ``require_completeness=True`` enables the explicit completeness-
@@ -572,6 +821,12 @@ def validate_export(manifest, servant_records, equip_records=(), require_complet
     complete count set was declared. Even in the required mode HOLMES
     establishes count AGREEMENT only: it cannot verify that the declared
     counts were derived independently of the records.
+
+    ``capture_attestation`` is the parsed capture-time attestation ledger
+    (contract 4.4), delivered SEPARATELY from the export; ``require_attestation``
+    demands that the manifest reference one. A linked, reconciled attestation
+    is labelled ATTESTATION_LINKED - attested capture completeness, never a
+    proof that the capture was complete or truthful.
     """
     reasons = []
     if not isinstance(servant_records, (list, tuple)) or not servant_records:
@@ -602,6 +857,14 @@ def validate_export(manifest, servant_records, equip_records=(), require_complet
         reasons,
         required=bool(require_completeness),
     )
+    capture_attestation = _check_capture_attestation(
+        manifest,
+        servant_records,
+        equip_records,
+        capture_attestation,
+        reasons,
+        required=bool(require_attestation),
+    )
 
     _check_equips(equip_records, reasons)
 
@@ -614,6 +877,7 @@ def validate_export(manifest, servant_records, equip_records=(), require_complet
         equips=tuple(equip_records),
         waived_gates=waived,
         count_agreement=count_agreement,
+        capture_attestation=capture_attestation,
     )
 
 
@@ -795,7 +1059,59 @@ def _verify_files(root, manifest, file_bytes, reasons):
             reasons.append("manifest file %r SHA-256 does not match on-disk bytes" % rel)
 
 
-def load_export_dir(path, require_completeness=False):
+def _read_attestation_ledger(export_root, attestation_path, reasons):
+    """Read the SEPARATELY delivered attestation ledger (contract 4.4).
+
+    A ledger inside the export directory defeats the purpose - a rewrite of
+    the export could rewrite it too - so containment is refused. The path is
+    operator-supplied (never manifest-controlled) and the read is bounded.
+    """
+    full = os.path.abspath(attestation_path)
+    real_root = os.path.realpath(export_root)
+    try:
+        inside = os.path.commonpath([real_root, os.path.realpath(full)]) == real_root
+    except (OSError, ValueError):
+        inside = False
+    if inside:
+        reasons.append(
+            "attestation ledger %r is inside the export directory: it must be "
+            "delivered separately, or a rewrite of the export could rewrite it too"
+            % attestation_path
+        )
+        return None
+    if os.path.islink(full):
+        reasons.append("attestation ledger is a symlink; a frozen ledger must be a regular file")
+        return None
+    if not os.path.isfile(full):
+        reasons.append("attestation ledger missing on disk: %s" % attestation_path)
+        return None
+    try:
+        size = os.path.getsize(full)
+        if size > MAX_MANIFEST_BYTES:
+            reasons.append(
+                "attestation ledger exceeds the declared %d-byte limit" % MAX_MANIFEST_BYTES
+            )
+            return None
+        with open(full, "rb") as fh:
+            data = fh.read(MAX_MANIFEST_BYTES + 1)
+    except OSError as exc:
+        reasons.append("attestation ledger is unreadable: %s" % exc)
+        return None
+    if len(data) > MAX_MANIFEST_BYTES:
+        reasons.append(
+            "attestation ledger grew past the declared %d-byte limit while reading"
+            % MAX_MANIFEST_BYTES
+        )
+        return None
+    return _parse_jsonl("capture-attestations.jsonl", data, reasons)
+
+
+def load_export_dir(
+    path,
+    require_completeness=False,
+    attestation_path=None,
+    require_attestation=False,
+):
     """Load and verify a SYNTHETIC export directory against the contract.
 
     Reads manifest.json, servants.jsonl and an optional equips.jsonl, verifies
@@ -811,6 +1127,13 @@ def load_export_dir(path, require_completeness=False):
     AGREEMENT only - HOLMES cannot establish that the declared counts were
     derived independently of the records.
 
+    ``attestation_path`` points at the capture-time attestation ledger
+    (contract 4.4), which must live OUTSIDE the export directory; it is
+    hash-chain verified and the manifest-pinned line is reconciled against
+    the exported and parked records. ``require_attestation=True`` demands
+    that the manifest reference one. This yields ATTESTATION_LINKED at most -
+    attested capture completeness, never proof.
+
     Each file is read exactly ONCE: the same bytes that are hashed against the
     manifest are the bytes that are parsed, so there is no check-then-re-read
     window. A residual path race between the symlink/containment check and the
@@ -825,6 +1148,11 @@ def load_export_dir(path, require_completeness=False):
     file_bytes = {}
     if isinstance(manifest, dict):
         _verify_files(root, manifest, file_bytes, reasons)
+        # The attestation ledger is deliberately NOT part of the export: it is
+        # a separate capture-time artifact, read from its own path.
+    attestations = None
+    if attestation_path is not None:
+        attestations = _read_attestation_ledger(root, attestation_path, reasons)
 
     servants_bytes = file_bytes.get("servants.jsonl")
     if servants_bytes is None:
@@ -841,7 +1169,12 @@ def load_export_dir(path, require_completeness=False):
     export = None
     try:
         export = validate_export(
-            manifest, servants, equips, require_completeness=require_completeness
+            manifest,
+            servants,
+            equips,
+            require_completeness=require_completeness,
+            capture_attestation=attestations,
+            require_attestation=require_attestation,
         )
     except ExportNotVerified as exc:
         reasons.extend(exc.reasons)

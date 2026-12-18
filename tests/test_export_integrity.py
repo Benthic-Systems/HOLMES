@@ -16,7 +16,13 @@ Covers the verification gaps closed in the Phase 1 hardening pass:
    exports without counts stay accepted by default but are labelled
    COUNTS_UNVERIFIED - a matching manifest hash alone cannot prove
    completeness, and even matching counts establish AGREEMENT only, never
-   that the counts were derived independently.
+   that the counts were derived independently;
+5. the capture-time count attestation (contract section 4.4): counts recorded
+   by the producer before the export was written, delivered SEPARATELY from
+   the export and pinned by the manifest - a truncated export whose manifest
+   hash AND declared counts were rewritten to match is still refused, because
+   the attestation was not rewritten with it. A linked attestation is
+   ATTESTATION_LINKED (attested, never proven complete).
 
 All fixtures are synthetic (``tests.synthetic_bundle`` /
 ``tests.test_mock_export`` helpers); Phase 2 remains BLOCKED and no real
@@ -73,6 +79,51 @@ def _truncate_and_rehash(root, name, keep_lines):
         if entry.get("path") == name:
             entry["bytes"] = len(data)
             entry["sha256"] = hashlib.sha256(data).hexdigest().upper()
+    _save_manifest(root, manifest)
+    return manifest
+
+
+def _attestation_line(
+    run_id, servants, equips, parked_servants=0, parked_equips=0, prev=None, **overrides
+):
+    """One capture-time attestation line, self-hashed with the contract rule."""
+    line = {
+        "attestation_version": mock_export.ATTESTATION_VERSION,
+        "run_id": run_id,
+        "counts_recorded_at": "2026-12-17T00:00:00Z",
+        "servants_count": servants,
+        "equips_count": equips,
+        "parked_servants": parked_servants,
+        "parked_equips": parked_equips,
+        "counting_method": {
+            "source": (
+                "in-game Enhancement grid enumeration (pages x rows per page + "
+                "last page), recorded before the export files were written"
+            ),
+            "excluded_categories": ["Fou", "EXP"],
+        },
+        "prev_attestation_sha256": prev,
+    }
+    line.update(overrides)
+    line["attestation_sha256"] = mock_export.attestation_digest(line)
+    return line
+
+
+def _write_attestation_ledger(root, lines):
+    path = os.path.join(root, "capture-attestations.jsonl")
+    with open(path, "w", encoding="utf-8") as fh:
+        for line in lines:
+            fh.write(json.dumps(line, sort_keys=True) + "\n")
+    return path
+
+
+def _link_attestation(root, line):
+    """Pin one attestation line in the export manifest (the bidirectional link)."""
+    manifest = _load_manifest(root)
+    manifest["capture_attestation"] = {
+        "run_id": line["run_id"],
+        "attestation_sha256": line["attestation_sha256"],
+    }
     _save_manifest(root, manifest)
     return manifest
 
@@ -441,6 +492,255 @@ class TestCompletenessModeThroughTheLoader(unittest.TestCase):
             self.assertNotIn("COMPLETE", export.count_agreement)
             self.assertFalse(hasattr(export, "completeness"))
             self.assertFalse(hasattr(export, "is_completeness_verified"))
+
+
+class TestCaptureCountAttestation(unittest.TestCase):
+    """Separate capture-time counts: attested completeness vs count agreement."""
+
+    def _complete_export(self, root, ledger_root):
+        """A full bundle linked to a matching capture-time attestation."""
+        summary = synthetic_bundle.build_bundle(root)
+        manifest = _load_manifest(root)
+        line = _attestation_line(
+            manifest["run_id"], summary["servant_count"], summary["equip_count"]
+        )
+        ledger = _write_attestation_ledger(ledger_root, [line])
+        _link_attestation(root, line)
+        return summary, line, ledger
+
+    # -- the three required cases -------------------------------------------
+
+    def test_complete_export_is_attested(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as ledger_root:
+            self._complete_export(root, ledger_root)
+            ledger = os.path.join(ledger_root, "capture-attestations.jsonl")
+            export = mock_export.load_export_dir(
+                root, require_attestation=True, attestation_path=ledger
+            )
+            self.assertTrue(export.capture_attested())
+            self.assertEqual(export.capture_attestation, mock_export.ATTESTATION_LINKED)
+            # The attestation changes nothing about Phase 2 or CE/identity fields.
+            self.assertFalse(export.is_real_integration())
+            self.assertEqual(mock_export.PHASE2_STATUS, "BLOCKED")
+            for equip in export.equips:
+                for field in mock_export.PLACEHOLDER_EQUIP_FIELDS:
+                    self.assertIsNone(equip[field])
+                    self.assertEqual(equip["field_status"][field], "U")
+
+    def test_dropped_record_refused_when_counts_still_true(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as ledger_root:
+            summary, _, ledger = self._complete_export(root, ledger_root)
+            manifest = _truncate_and_rehash(root, "servants.jsonl", 1)
+            manifest["expected_counts"] = {
+                "servants": summary["servant_count"],
+                "equips": summary["equip_count"],
+            }
+            _save_manifest(root, manifest)
+            with self.assertRaises(mock_export.ExportNotVerified) as ctx:
+                mock_export.load_export_dir(
+                    root, require_completeness=True, attestation_path=ledger
+                )
+            joined = " ".join(ctx.exception.reasons)
+            self.assertIn("dropped-record check", joined)
+            self.assertIn("capture attestation", joined)
+
+    def test_truncated_export_with_rewritten_manifest_and_counts_is_caught_by_attestation(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as ledger_root:
+            summary = synthetic_bundle.build_bundle(root)
+            # Rewrite the export: drop one record, fix the manifest hash AND
+            # declare counts that match the truncated file.
+            manifest = _truncate_and_rehash(root, "servants.jsonl", 1)
+            manifest["expected_counts"] = {
+                "servants": 1,
+                "equips": summary["equip_count"],
+            }
+            _save_manifest(root, manifest)
+            # Count agreement alone cannot tell: the rewritten counts match.
+            export = mock_export.load_export_dir(root, require_completeness=True)
+            self.assertTrue(export.counts_agree())
+            self.assertFalse(export.capture_attested())
+            # The attestation recorded at capture time - delivered SEPARATELY,
+            # so the export rewrite did not touch it - still says 2 servants.
+            line = _attestation_line(
+                manifest["run_id"], summary["servant_count"], summary["equip_count"]
+            )
+            ledger = _write_attestation_ledger(ledger_root, [line])
+            _link_attestation(root, line)
+            with self.assertRaises(mock_export.ExportNotVerified) as ctx:
+                mock_export.load_export_dir(
+                    root, require_completeness=True, attestation_path=ledger
+                )
+            joined = " ".join(ctx.exception.reasons)
+            self.assertIn("capture attestation", joined)
+            self.assertIn("servants_count=2", joined)
+            self.assertIn("1 exported + 0 parked = 1 accounted", joined)
+            self.assertNotIn("dropped-record check", joined)
+
+    # -- link and ledger integrity ------------------------------------------
+
+    def test_in_memory_validate_accepts_linked_attestation(self):
+        line = _attestation_line("2026-12-17T000000Z", 1, 1)
+        export = mock_export.validate_export(
+            _manifest(
+                run_id="2026-12-17T000000Z",
+                capture_attestation={
+                    "run_id": "2026-12-17T000000Z",
+                    "attestation_sha256": line["attestation_sha256"],
+                },
+            ),
+            [_servant()],
+            [_equip_placeholder()],
+            capture_attestation=[line],
+            require_attestation=True,
+        )
+        self.assertTrue(export.capture_attested())
+
+    def test_reference_without_ledger_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            synthetic_bundle.build_bundle(root)
+            manifest = _load_manifest(root)
+            line = _attestation_line(manifest["run_id"], 2, 1)
+            _link_attestation(root, line)
+            with self.assertRaises(mock_export.ExportNotVerified) as ctx:
+                mock_export.load_export_dir(root)
+            self.assertIn("no attestation ledger was supplied", " ".join(ctx.exception.reasons))
+
+    def test_ledger_without_reference_refused(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as ledger_root:
+            synthetic_bundle.build_bundle(root)
+            manifest = _load_manifest(root)
+            ledger = _write_attestation_ledger(
+                ledger_root, [_attestation_line(manifest["run_id"], 2, 1)]
+            )
+            with self.assertRaises(mock_export.ExportNotVerified) as ctx:
+                mock_export.load_export_dir(root, attestation_path=ledger)
+            self.assertIn("does not reference one", " ".join(ctx.exception.reasons))
+
+    def test_required_attestation_without_reference_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            synthetic_bundle.build_bundle(root)
+            with self.assertRaises(mock_export.ExportNotVerified) as ctx:
+                mock_export.load_export_dir(root, require_attestation=True)
+            self.assertIn(
+                "capture attestation is required", " ".join(ctx.exception.reasons)
+            )
+
+    def test_reference_to_unknown_hash_refused(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as ledger_root:
+            _, _, _ = self._complete_export(root, ledger_root)
+            manifest = _load_manifest(root)
+            manifest["capture_attestation"]["attestation_sha256"] = "A" * 64
+            _save_manifest(root, manifest)
+            ledger = os.path.join(ledger_root, "capture-attestations.jsonl")
+            with self.assertRaises(mock_export.ExportNotVerified) as ctx:
+                mock_export.load_export_dir(root, attestation_path=ledger)
+            self.assertIn(
+                "no line in the supplied ledger carries that self-hash",
+                " ".join(ctx.exception.reasons),
+            )
+
+    def test_tampered_ledger_line_refused(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as ledger_root:
+            _, line, _ = self._complete_export(root, ledger_root)
+            tampered = dict(line)
+            tampered["servants_count"] = 99  # content changed, self-hash not recomputed
+            ledger = _write_attestation_ledger(ledger_root, [tampered])
+            with self.assertRaises(mock_export.ExportNotVerified) as ctx:
+                mock_export.load_export_dir(root, attestation_path=ledger)
+            self.assertIn("self-hash does not match", " ".join(ctx.exception.reasons))
+
+    def test_broken_chain_refused(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as ledger_root:
+            _, line, _ = self._complete_export(root, ledger_root)
+            follower = _attestation_line(line["run_id"], 2, 1, prev="B" * 64)
+            ledger = _write_attestation_ledger(ledger_root, [line, follower])
+            with self.assertRaises(mock_export.ExportNotVerified) as ctx:
+                mock_export.load_export_dir(root, attestation_path=ledger)
+            self.assertIn("chain broken", " ".join(ctx.exception.reasons))
+
+    def test_duplicate_pinned_line_refused(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as ledger_root:
+            _, line, _ = self._complete_export(root, ledger_root)
+            ledger = _write_attestation_ledger(ledger_root, [line, line])
+            with self.assertRaises(mock_export.ExportNotVerified) as ctx:
+                mock_export.load_export_dir(root, attestation_path=ledger)
+            joined = " ".join(ctx.exception.reasons)
+            self.assertIn("appears 2 times in the ledger: the link is ambiguous", joined)
+            self.assertIn("chain broken", joined)
+
+    def test_malformed_ledger_lines_refused(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as ledger_root:
+            _, line, _ = self._complete_export(root, ledger_root)
+            path = os.path.join(ledger_root, "capture-attestations.jsonl")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(line, sort_keys=True) + "\n")
+                fh.write("42\n")  # valid JSON, but not an object
+                fh.write("{not json\n")  # not usable JSON at all
+            with self.assertRaises(mock_export.ExportNotVerified) as ctx:
+                mock_export.load_export_dir(root, attestation_path=path)
+            joined = " ".join(ctx.exception.reasons)
+            self.assertIn("is not an object", joined)
+            self.assertIn("is not usable JSON", joined)
+
+    def test_ledger_inside_export_dir_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            synthetic_bundle.build_bundle(root)
+            manifest = _load_manifest(root)
+            line = _attestation_line(manifest["run_id"], 2, 1)
+            _link_attestation(root, line)
+            ledger = _write_attestation_ledger(root, [line])  # wrong location on purpose
+            with self.assertRaises(mock_export.ExportNotVerified) as ctx:
+                mock_export.load_export_dir(root, attestation_path=ledger)
+            self.assertIn(
+                "inside the export directory", " ".join(ctx.exception.reasons)
+            )
+
+    def test_run_id_mismatch_refused(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as ledger_root:
+            _, line, _ = self._complete_export(root, ledger_root)
+            manifest = _load_manifest(root)
+            manifest["capture_attestation"]["run_id"] = "2026-01-01T000000Z"
+            _save_manifest(root, manifest)
+            ledger = os.path.join(ledger_root, "capture-attestations.jsonl")
+            with self.assertRaises(mock_export.ExportNotVerified) as ctx:
+                mock_export.load_export_dir(root, attestation_path=ledger)
+            self.assertIn("does not match manifest run_id", " ".join(ctx.exception.reasons))
+
+    def test_attested_parks_reconcile_with_the_manifest(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as ledger_root:
+            summary = synthetic_bundle.build_bundle(root)
+            manifest = _load_manifest(root)
+            manifest["parked"] = [
+                {
+                    "item": "SYNTHETIC-PARKED-ENTRY",
+                    "reason": "SYNTHETIC park reason",
+                    "resume_point": "SYNTHETIC resume point",
+                }
+            ]
+            _save_manifest(root, manifest)
+            line = _attestation_line(
+                manifest["run_id"],
+                summary["servant_count"] + 1,
+                summary["equip_count"],
+                parked_servants=1,
+            )
+            ledger = _write_attestation_ledger(ledger_root, [line])
+            _link_attestation(root, line)
+            export = mock_export.load_export_dir(root, attestation_path=ledger)
+            self.assertTrue(export.capture_attested())
+
+            # A park that is listed but not attested is refused.
+            unattested = _attestation_line(
+                manifest["run_id"], summary["servant_count"], summary["equip_count"]
+            )
+            ledger = _write_attestation_ledger(ledger_root, [unattested])
+            _link_attestation(root, unattested)
+            with self.assertRaises(mock_export.ExportNotVerified) as ctx:
+                mock_export.load_export_dir(root, attestation_path=ledger)
+            self.assertIn(
+                "every park must be attested and listed",
+                " ".join(ctx.exception.reasons),
+            )
 
 
 if __name__ == "__main__":

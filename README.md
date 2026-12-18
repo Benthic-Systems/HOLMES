@@ -22,6 +22,11 @@ parsed records, and `COUNTS_UNVERIFIED` otherwise; `require_completeness=True`
 refuses anything less than fully declared, valid and matching counts. Even
 then this is count agreement: HOLMES cannot establish that the declared
 counts were derived independently, so it never claims export completeness.
+The stronger class is the capture attestation: SAINTGRAPH records the counts
+it enumerated from the UI before writing the export, in a hash-chained
+ledger kept outside the export and delivered separately; the manifest pins
+one line. HOLMES then labels `ATTESTATION_LINKED` at most - attested capture
+completeness, still never proof.
 
 **Phase 2 remains BLOCKED** pending SAINTGRAPH G-A/G-B and CE handling.
 `docs/PHASE2-INTEGRATION-CONTRACT.md` records the export contract; it does not
@@ -149,6 +154,12 @@ python -m unittest discover
   missing, null, partial, invalid or mismatched counts. The label records
   agreement only - it cannot prove the counts were independently derived.
   Default behaviour is unchanged.
+- Capture attestation is a separate artifact: a manifest-pinned line from a
+  hash-chained ledger delivered outside the export directory, reconciled as
+  exported + parked == enumerated. A truncated export whose manifest and
+  counts were rewritten to match is still refused, because the capture-time
+  record was not rewritten with it. The label is `ATTESTATION_LINKED` at
+  most - attested, not proven.
 
 ## Relationship to other tools
 

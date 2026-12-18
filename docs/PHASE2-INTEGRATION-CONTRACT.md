@@ -50,6 +50,16 @@ and the HOLMES corrections record (`docs/SPEC-CORRECTIONS.md`, SC-1..SC-7).
   otherwise `COUNTS_UNVERIFIED`). It is NOT proof of completeness: the counts
   could have been derived from the same records, and HOLMES cannot establish
   their provenance.
+- **Capture attestation**: a line recording the counts SAINTGRAPH ENUMERATED
+  from the in-game UI, written BEFORE the export files, kept in an
+  append-only hash-chained ledger outside the export directory, and pinned by
+  the export manifest. It is a separate artifact, not part of the export.
+- **Attested capture completeness**: the manifest-pinned attestation line is
+  present exactly once in the separately delivered ledger, hash-valid, and
+  its counts reconcile with the exported plus parked records (HOLMES label
+  `ATTESTATION_LINKED`, otherwise `ATTESTATION_NONE`). ATTESTED, never
+  proven: HOLMES verifies the link and the arithmetic, not the truth of the
+  capture.
 
 ### 2.1 Synthetic fixtures are not verification
 
@@ -147,6 +157,64 @@ JSONL, one servant record and one equip record per item, plus a run manifest.
 - `manifest.csv` of every output file (self-excluded), hashed after all
   files are written.
 
+### 4.4 Capture count attestation (next Phase 2 evidence gate)
+
+Purpose: let HOLMES distinguish **count agreement** (manifest counts match the
+parsed records - rewritable together with the data they describe) from
+**attested capture completeness** (counts recorded at capture time,
+independently of the exported files, and linked to the export by a hash the
+export cannot rewrite alone).
+
+**Producer procedure (SAINTGRAPH, read-only, before any export file exists):**
+
+1. During the sweep, enumerate the list screens actually visited: for each
+   screen record pages, rows per page, last-page rows, filters and sort keys.
+   The counts are the sum of ENUMERATED entries, never read from the JSONL.
+2. Every enumerated entry is either exported or parked. Parks are counted per
+   category (`parked_servants`, `parked_equips`) and listed in the manifest -
+   a park is never silently dropped.
+3. Append ONE attestation line to `capture-attestations.jsonl`, an
+   append-only hash-chained ledger kept OUTSIDE the export directory
+   (SAINTGRAPH evidence tree, committed to the SAINTGRAPH repository at
+   capture time). Each line's `prev_attestation_sha256` is the previous
+   line's `attestation_sha256`; the first line has null.
+4. Write the export files and the manifest; the manifest pins the line in
+   `capture_attestation: {run_id, attestation_sha256}`.
+5. Deliver the ledger to HOLMES SEPARATELY from the export directory. A
+   ledger inside the export is refused - a rewrite of the export could
+   rewrite it too.
+
+**Attestation line fields**: `attestation_version`
+(`saintgraph-capture-attestation/1`), `run_id` (same as the export),
+`counts_recorded_at` (UTC), `servants_count` / `equips_count` (enumerated
+entries), `parked_servants` / `parked_equips`, `counting_method` (`source`
+describing the enumeration, `excluded_categories` such as Fou and EXP), and
+`prev_attestation_sha256`.
+
+**Canonical self-hash**: SHA-256 over the UTF-8 canonical JSON (sorted keys,
+compact separators, ASCII) of the line WITHOUT its `attestation_sha256`
+member, uppercase hex. Producer and consumer must compute the same digest.
+
+**What HOLMES verifies** (`mock_export._check_capture_attestation`): every
+ledger line's self-hash and the prev-hash chain; the pinned line exists
+exactly once; line `run_id` equals the manifest reference and the manifest
+`run_id`; the version is accepted; `counts_recorded_at`, `counting_method`
+and its fields are present; per category
+`exported + parked == enumerated`; the attested parks equal the manifest
+parked list. Any claimed-but-unverifiable link is a refusal, never ignored.
+
+**What it proves and what it does not**: `ATTESTATION_LINKED` means the
+counts in the export reconcile with a capture-time record that the export
+alone could not have produced. It does NOT prove the attestation truthful -
+that rests on SAINTGRAPH's capture process and on the ledger's external
+anchor (its committed history), which HOLMES cannot verify. Hash chaining
+establishes internal consistency only: HOLMES cannot verify that the counts
+were recorded before the export, and a coordinated manifest/ledger rewrite
+can pass without a trusted external anchor. It does NOT
+prove the UI enumeration was correct, and it does NOT resolve any identity
+or CE question: unknown identity fields stay U/null and CE fields stay
+UNKNOWN behind their own Phase 0.
+
 ## 5. Identity confidence requirements (all must hold)
 
 - IC-1 Only an export whose gate record reports **A1-A6 PASS** is accepted.
@@ -216,6 +284,12 @@ when all of the following are true:
     parsed records) is NOT proof either - HOLMES cannot establish that the
     declared counts were independently derived. An export without a complete
     declared count set is COUNTS_UNVERIFIED - never assumed complete.
+17. A linked attestation is NOT a gate pass and NOT proof of completeness:
+    `ATTESTATION_LINKED` records that the counts reconcile with a
+    capture-time record pinned by the manifest and delivered separately -
+    never that the capture was complete, that the enumeration was correct,
+    or that any identity/CE field is resolved. Unknown fields stay
+    U/null; a parked item is still not passed.
 
 ## 8. Versioning, hashing and provenance expectations
 
@@ -243,6 +317,10 @@ when all of the following are true:
   records - not that they were independently derived. The
   completeness-verification mode must be enabled by the consumer, never by
   the manifest declaring itself complete.
+- A capture attestation is consumed only from a path OUTSIDE the export
+  directory; its label is ATTESTATION_LINKED at most and it never upgrades an
+  identity, a CE field or the Phase 2 status. A manifest that pins an
+  attestation HOLMES cannot verify is refused, not ignored.
 - Every U field stays null; any composition that requires it is UNKNOWN
   (parked), never guessed.
 - PASS on a composition means the O1 arithmetic completed on known inputs
@@ -263,6 +341,9 @@ when all of the following are true:
 - [ ] Servant and equip counts declared and matched (without them the export
       is COUNTS_UNVERIFIED), with their independence from the record files
       evidenced by the producer's process - HOLMES can check agreement only.
+- [ ] Capture attestation ledger delivered separately, hash-chain intact,
+      manifest-pinned line reconciled (exported + parked == enumerated) -
+      ATTESTATION_LINKED at most, never proof of completeness.
 - [ ] Parked list included; no park treated as an accept.
 - [ ] CE Phase 0 passed before any real CE inventory is used.
 - [ ] U-10 policy decided before any CE ATK term enters O1.
