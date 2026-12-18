@@ -29,7 +29,11 @@ Fail-closed rules (contract sections 3-8):
   manifest are the bytes that are parsed, so there is no check-then-re-read
   window. A residual path race between the containment check and the single
   ``open`` remains (no ``O_NOFOLLOW`` on Windows) and is recorded as a
-  limitation.
+  limitation;
+* per-file AND aggregate resource budgets are declared and enforced before
+  retention (``MAX_MANIFEST_BYTES``, ``MAX_DATA_FILE_BYTES``,
+  ``MAX_TOTAL_RETAINED_BYTES``, ``MAX_LINE_BYTES``, ``MAX_MANIFEST_FILES``,
+  ``MAX_JSONL_RECORDS``); exceeding one is a refusal, never a partial read.
 
 No performance, FPS, gauge or A-vs-B claim is made here.
 """
@@ -67,6 +71,12 @@ MAX_DATA_FILE_BYTES = 64 * 1024 * 1024
 MAX_LINE_BYTES = 1024 * 1024
 MAX_MANIFEST_FILES = 10000
 MAX_JSONL_RECORDS = 100000
+
+# Explicit AGGREGATE budget for the consumed bytes the loader retains after the
+# single-read TOCTOU fix. It is declared independently of the per-file caps so
+# raising one (or adding another consumed file) cannot silently raise the
+# aggregate; a deliberate change must update this declared bound too.
+MAX_TOTAL_RETAINED_BYTES = 128 * 1024 * 1024
 
 # Files whose bytes are parsed by HOLMES; they are hashed and parsed from the
 # SAME single read.
@@ -559,6 +569,7 @@ def _verify_files(root, manifest, file_bytes, reasons):
             % (len(entries), MAX_MANIFEST_FILES)
         )
         return
+    retained_bytes = 0
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -578,7 +589,15 @@ def _verify_files(root, manifest, file_bytes, reasons):
             if data is None:
                 continue
             if rel in CONSUMED_FILES:
-                file_bytes[rel] = data
+                if retained_bytes + len(data) > MAX_TOTAL_RETAINED_BYTES:
+                    reasons.append(
+                        "aggregate retained export bytes would exceed the declared "
+                        "%d-byte budget; refusing to retain %r"
+                        % (MAX_TOTAL_RETAINED_BYTES, rel)
+                    )
+                else:
+                    file_bytes[rel] = data
+                    retained_bytes += len(data)
         if entry["bytes"] != len(data):
             reasons.append(
                 "manifest file %r size %r != on-disk %d" % (rel, entry.get("bytes"), len(data))

@@ -320,6 +320,15 @@ class TestResourceLimits(unittest.TestCase):
                 reasons = _refusal_reasons(self, root)
         self.assertIn("over the declared limit", reasons)
 
+    def test_aggregate_retained_bytes_limit(self):
+        # Small patched budget: the two consumed files may not be retained
+        # in aggregate beyond the declared bound.
+        with tempfile.TemporaryDirectory() as root:
+            synthetic_bundle.build_bundle(root)
+            with mock.patch.object(mock_export, "MAX_TOTAL_RETAINED_BYTES", 10):
+                reasons = _refusal_reasons(self, root)
+        self.assertIn("aggregate retained export bytes", reasons)
+
 
 if __name__ == "__main__":
     unittest.main()
