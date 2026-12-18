@@ -284,6 +284,38 @@ class TestReadConsistency(unittest.TestCase):
         self.assertIn("not valid UTF-8", reasons)
 
 
+class TestParserFailClosed(unittest.TestCase):
+    """Parser errors are refusals, never uncaught exceptions."""
+
+    def test_invalid_utf8_manifest_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            synthetic_bundle.build_bundle(root)
+            with open(os.path.join(root, "manifest.json"), "wb") as fh:
+                fh.write(b"\xff\xfe\x00")
+            reasons = _refusal_reasons(self, root)
+        self.assertIn("manifest.json is unreadable", reasons)
+
+    def test_manifest_recursion_error_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            synthetic_bundle.build_bundle(root)
+            with mock.patch.object(
+                mock_export.json, "load", side_effect=RecursionError("stack overflow")
+            ):
+                reasons = _refusal_reasons(self, root)
+        self.assertIn("manifest.json is unreadable", reasons)
+
+    def test_record_recursion_error_refused(self):
+        from holmes.mock_export import _parse_jsonl
+
+        reasons = []
+        with mock.patch.object(
+            mock_export.json, "loads", side_effect=RecursionError("stack overflow")
+        ):
+            records = _parse_jsonl("servants.jsonl", b"{}\n", reasons)
+        self.assertEqual(records, [])
+        self.assertTrue(any("not usable JSON" in reason for reason in reasons), reasons)
+
+
 class TestResourceLimits(unittest.TestCase):
     def test_manifest_size_limit(self):
         with tempfile.TemporaryDirectory() as root:

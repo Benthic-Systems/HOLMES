@@ -451,7 +451,9 @@ def _read_manifest(root, reasons):
     try:
         with open(path, "r", encoding="utf-8") as fh:
             return json.load(fh)
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
+        # ValueError covers JSONDecodeError and UnicodeDecodeError; a deeply
+        # nested manifest raises RecursionError. All are refusals, never a crash.
         reasons.append("manifest.json is unreadable: %s" % exc)
         return None
 
@@ -556,8 +558,9 @@ def _parse_jsonl(name, data, reasons):
             continue
         try:
             records.append(json.loads(line))
-        except json.JSONDecodeError as exc:
-            reasons.append("%s line %d is not JSON: %s" % (name, lineno, exc))
+        except (json.JSONDecodeError, RecursionError) as exc:
+            # RecursionError: deeply nested JSON must be refused, not crash.
+            reasons.append("%s line %d is not usable JSON: %s" % (name, lineno, exc))
     return records
 
 
