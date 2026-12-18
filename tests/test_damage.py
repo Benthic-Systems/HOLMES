@@ -30,6 +30,102 @@ def _data_available():
         return False
 
 
+def _heterogeneous_party():
+    """Three servants with different ATK, class, attribute and card spread."""
+    return [
+        ServantSlot(
+            "SYN-RIDER", 9001, 15000, 0, "rider", "sky",
+            ("arts", "buster", "quick", "arts", "buster"),
+        ),
+        ServantSlot(
+            "SYN-ARCHER", 9002, 9000, 0, "archer", "human",
+            ("buster", "buster", "arts", "quick", "quick"),
+        ),
+        ServantSlot(
+            "SYN-BERSERKER", 9003, 12000, 0, "berserker", "star",
+            ("arts", "quick", "buster", "arts", "quick"),
+        ),
+    ]
+
+
+def _party_with_card_types(cards):
+    """Split 15 card types across three synthetic servants."""
+    if len(cards) != 15:
+        raise ValueError("expected 15 cards")
+    return [
+        ServantSlot(
+            "SYN-%d" % index, 9100 + index, 12000, 0, "rider", "sky",
+            tuple(cards[index * 5:(index + 1) * 5]),
+        )
+        for index in range(3)
+    ]
+
+
+def _ordered_draws(deck):
+    """Every ordered 3-card draw without replacement (15 * 14 * 13)."""
+    for first in range(len(deck)):
+        for second in range(len(deck)):
+            if second == first:
+                continue
+            for third in range(len(deck)):
+                if third in (first, second):
+                    continue
+                yield first, second, third
+
+
+def _enumerated_main_term(atlas, party, enemy, random_mod, attribute_override=None):
+    """Brute-force O1 main term over ordered draws (independent of the marginal form)."""
+    deck = damage.deck_cards(party)
+    total = 0.0
+    draws = 0
+    for first, second, third in _ordered_draws(deck):
+        draws += 1
+        for position, index in ((1, first), (2, second), (3, third)):
+            servant, card_type = deck[index]
+            if enemy.attribute is None:
+                attribute = attribute_override
+            else:
+                attribute = atlas.attribute_relation(servant.attribute, enemy.attribute) / 1000.0
+            entry = atlas.card(card_type, position)
+            total += (
+                servant.atk_displayed
+                * ((entry.get("addAtk", 0) + entry.get("adjustAtk", 0)) / 1000.0)
+                * (atlas.class_attack_rate(servant.class_name) / 1000.0)
+                * (atlas.class_relation(servant.class_name, enemy.enemy_class) / 1000.0)
+                * attribute
+                * random_mod
+                * 0.23
+            )
+    if draws != 15 * 14 * 13:
+        raise AssertionError("expected 2730 ordered draws, got %d" % draws)
+    return total / draws
+
+
+def _enumerated_chain_term(atlas, party):
+    """Exact expected Buster-chain term over ordered draws."""
+    deck = damage.deck_cards(party)
+    rate = atlas.constant("CHAINBONUS_BUSTER_RATE") / 1000.0
+    total = 0.0
+    draws = 0
+    for first, second, third in _ordered_draws(deck):
+        draws += 1
+        drawn = (deck[first], deck[second], deck[third])
+        if all(card_type == "buster" for _servant, card_type in drawn):
+            total += rate * sum(servant.atk_displayed for servant, _card in drawn)
+    return total / draws
+
+
+def _enumerated_chain_probability(party):
+    deck = damage.deck_cards(party)
+    hits = 0
+    draws = 0
+    for first, second, third in _ordered_draws(deck):
+        draws += 1
+        if all(deck[index][1] == "buster" for index in (first, second, third)):
+            hits += 1
+    return hits / draws
+
+
 @unittest.skipUnless(_data_available(), "frozen Atlas snapshot not available on this host")
 class TestDamageModel(unittest.TestCase):
     @classmethod
@@ -206,6 +302,64 @@ class TestDamageModel(unittest.TestCase):
         damage.turn_damage(self.atlas, party, EnemyScenario("K", "saber", "human", "t"))
         after = [(s.label, s.svt_id, s.atk_displayed, s.cards) for s in party]
         self.assertEqual(before, after)
+
+
+@unittest.skipUnless(_data_available(), "frozen Atlas snapshot not available on this host")
+class TestOrderedDrawOracle(unittest.TestCase):
+    """Independent enumeration of ordered draws from a synthetic 15-card deck."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.atlas = _load_atlas()
+
+    def test_main_term_matches_ordered_draw_enumeration(self):
+        party = _heterogeneous_party()
+        cases = (
+            (EnemyScenario("K-SABER", "saber", "human", "test"), 1.0, None),
+            (EnemyScenario("K-CASTER", "caster", "earth", "test"), 0.9, None),
+            (EnemyScenario("U-BERSERKER", "berserker", None, "test"), 1.0, 1.0),
+            (EnemyScenario("U-BERSERKER-LOW", "berserker", None, "test"), 0.9, 0.9),
+            (EnemyScenario("U-BERSERKER-MIX", "berserker", None, "test"), 0.9, 1.1),
+        )
+        for enemy, random_mod, override in cases:
+            with self.subTest(enemy=enemy.scenario_id, random=random_mod, attribute=override):
+                # places=6: the two summation orders differ at ~1e-10 absolute
+                # (float accumulation), far below any modelled precision.
+                self.assertAlmostEqual(
+                    damage.main_term(self.atlas, party, enemy, random_mod, override),
+                    _enumerated_main_term(self.atlas, party, enemy, random_mod, override),
+                    places=6,
+                )
+
+    def test_chain_term_quantified_against_ordered_draw_enumeration(self):
+        party = _heterogeneous_party()
+        buster_atks = [s.atk_displayed for s in party for t in s.cards if t == "buster"]
+        count = len(buster_atks)
+        mean = sum(buster_atks) / count
+        rate = self.atlas.constant("CHAINBONUS_BUSTER_RATE") / 1000.0
+        exact = _enumerated_chain_term(self.atlas, party)
+        hypergeometric = rate * 3.0 * mean * count * (count - 1) * (count - 2) / (15 * 14 * 13)
+        self.assertAlmostEqual(exact, hypergeometric, places=9)
+        self.assertAlmostEqual(
+            damage.chain_term(self.atlas, party),
+            rate * 3.0 * mean * (count / 15.0) ** 3,
+            places=9,
+        )
+        # SC-3: the frozen independent-position approximation is NOT the exact
+        # without-replacement expectation; it overestimates here.
+        self.assertGreater(damage.chain_term(self.atlas, party), exact)
+
+    def test_chain_probability_for_every_buster_count(self):
+        for count in range(16):
+            party = _party_with_card_types(["buster"] * count + ["arts"] * (15 - count))
+            enumerated = _enumerated_chain_probability(party)
+            exact = count * (count - 1) * (count - 2) / (15 * 14 * 13)
+            approximation = (count / 15.0) ** 3
+            self.assertAlmostEqual(enumerated, exact, places=12, msg="B=%d" % count)
+            if 0 < count < 15:
+                self.assertGreater(approximation, exact, "B=%d" % count)
+            else:
+                self.assertAlmostEqual(approximation, exact, places=12, msg="B=%d" % count)
 
 
 if __name__ == "__main__":

@@ -146,7 +146,8 @@ promotion claim is made by this repository.
 ```text
 config/            example config and frozen example roster
 docs/              design records (decisions/, PHASE1-O1.md,
-                   SPEC-CORRECTIONS.md, PHASE2-INTEGRATION-CONTRACT.md)
+                   SPEC-CORRECTIONS.md, PHASE2-INTEGRATION-CONTRACT.md,
+                   SC3-CHAIN-QUANTIFICATION.md)
 holmes/            the package:
   atlas.py         frozen Atlas access, hash-pinned, read-only
   config.py        config loading/validation, offline-only gate
