@@ -34,14 +34,16 @@ Fail-closed rules (contract sections 3-8):
   retention (``MAX_MANIFEST_BYTES``, ``MAX_DATA_FILE_BYTES``,
   ``MAX_TOTAL_RETAINED_BYTES``, ``MAX_LINE_BYTES``, ``MAX_MANIFEST_FILES``,
   ``MAX_JSONL_RECORDS``); exceeding one is a refusal, never a partial read;
-* completeness is LABELLED, never assumed. A matching manifest hash proves
-  only that the bytes are the ones the manifest describes - it cannot prove
-  no record was dropped before the manifest was written, because the hash
-  covers the same files being checked. An export without INDEPENDENTLY
-  supplied record counts is therefore labelled ``UNVERIFIED`` for
-  completeness, and the explicit completeness-verification mode
-  (``require_completeness=True``) refuses anything but fully declared,
-  valid and matching counts for both servants and equips.
+* count agreement is LABELLED, never upgraded into proof of completeness. A
+  matching manifest hash proves only that the bytes are the ones the manifest
+  describes - it cannot prove no record was dropped before the manifest was
+  written, because the hash covers the same files being checked. HOLMES can
+  verify that DECLARED counts match the parsed records, but it cannot
+  establish that those counts were derived independently of them. An export
+  whose manifest declares no complete count set is therefore labelled
+  ``COUNTS_UNVERIFIED``, and the explicit mode (``require_completeness=True``)
+  refuses anything but fully declared, valid and matching counts for both
+  servants and equips - agreement only, never proven completeness.
 
 No performance, FPS, gauge or A-vs-B claim is made here.
 """
@@ -95,11 +97,14 @@ CONSUMED_FILES = ("servants.jsonl", "equips.jsonl")
 # record silently dropped between capture and export is detectable.
 EXPECTED_COUNT_KEYS = ("servants", "equips")
 
-# These labels describe agreement with manifest counts, not provenance or
-# actual completeness. A producer can declare counts from already truncated
-# files, so even matching counts do not establish a complete capture.
-COMPLETENESS_VERIFIED = "DECLARED_COUNTS_MATCH"
-COMPLETENESS_UNVERIFIED = "UNVERIFIED"
+# Count-agreement labels carried by VerifiedExport. COUNTS_AGREE means the
+# manifest declared valid servants and equips counts and both matched the
+# parsed records exactly. It does NOT prove those counts were derived
+# independently of the records: HOLMES can check agreement, not provenance.
+# COUNTS_UNVERIFIED means no complete declared count set was available to
+# compare - it is NOT a statement that records are known to be missing.
+COUNTS_AGREE = "COUNTS_AGREE"
+COUNTS_UNVERIFIED = "COUNTS_UNVERIFIED"
 
 
 class ExportNotVerified(Exception):
@@ -119,22 +124,21 @@ class VerifiedExport:
     servants: tuple
     equips: tuple
     waived_gates: tuple
-    completeness: str = COMPLETENESS_UNVERIFIED
+    count_agreement: str = COUNTS_UNVERIFIED
 
     def is_real_integration(self):
         """Never: this adapter is synthetic-only and Phase 2 stays BLOCKED."""
         return False
 
-    def is_completeness_verified(self):
-        """Compatibility name: true means declared counts match parsed records.
+    def counts_agree(self):
+        """True only when declared counts were complete, valid and matched.
 
-        This does not verify count provenance or real export completeness.
+        Agreement only: this does NOT establish that the declared counts came
+        from a source independent of the records, so it is not proof of export
+        completeness. False means agreement was not established (no complete
+        count set was declared) - never that records are known to be missing.
         """
-        return self.completeness == COMPLETENESS_VERIFIED
-
-    def are_declared_counts_matched(self):
-        """Whether both declared record counts match the parsed files."""
-        return self.completeness == COMPLETENESS_VERIFIED
+        return self.count_agreement == COUNTS_AGREE
 
 
 def _is_hex64(value):
@@ -426,57 +430,58 @@ def _check_equips(records, reasons):
 
 
 def _check_expected_counts(manifest, servant_records, equip_records, reasons, required=False):
-    """Dropped-record detection from an INDEPENDENTLY supplied count.
+    """Count-agreement check against the manifest's declared record counts.
 
-    ``expected_counts`` is declared by the manifest (the producer's count),
-    never derived from the files being checked, so a record silently lost
-    between capture and export is detectable: the file parses fewer records
-    than the producer declared. A partial export is never assembled.
+    ``expected_counts`` is declared by the manifest. When it was derived
+    independently of the record files, a record silently lost between capture
+    and export is detectable: the file parses fewer records than declared. A
+    partial export is never assembled. HOLMES checks the DECLARED values
+    against the parsed records; it cannot establish where they came from, so
+    a pass is count agreement, never proof of export completeness.
 
     With ``required`` - the explicit completeness-verification mode - BOTH
     counts must be present, valid and matching: a missing, null, partial,
     invalid or mismatched count is a refusal. Without it the counts stay
     optional for compatibility, exactly as before; an export that declares
-    none is simply labelled UNVERIFIED for completeness.
+    none is simply labelled COUNTS_UNVERIFIED.
 
-    Returns COMPLETENESS_VERIFIED only when both counts were declared,
-    valid and matching; COMPLETENESS_UNVERIFIED otherwise.
+    Returns COUNTS_AGREE only when both counts were declared, valid and
+    matching; COUNTS_UNVERIFIED otherwise.
     """
     if not isinstance(manifest, dict):
-        return COMPLETENESS_UNVERIFIED
+        return COUNTS_UNVERIFIED
     expected = manifest.get("expected_counts")
     if expected is None:
         if required:
             reasons.append(
                 "completeness verification is required but the manifest declares no "
-                "expected_counts (%r): independently supplied servants and equips counts "
-                "are required, and a matching manifest hash alone cannot prove "
-                "completeness - the hash is of the same files being checked"
-                % (expected,)
+                "expected_counts (%r): servants and equips counts must be declared, and a "
+                "matching manifest hash alone cannot prove completeness - the hash is of "
+                "the same files being checked" % (expected,)
             )
-        return COMPLETENESS_UNVERIFIED
+        return COUNTS_UNVERIFIED
     if not isinstance(expected, dict):
         reasons.append("manifest expected_counts must be an object")
-        return COMPLETENESS_UNVERIFIED
-    verified = True
+        return COUNTS_UNVERIFIED
+    agreed = True
     for key in expected:
         if key not in EXPECTED_COUNT_KEYS:
             reasons.append(
                 "manifest expected_counts has unknown key %r (known: %s)"
                 % (key, ", ".join(EXPECTED_COUNT_KEYS))
             )
-            verified = False
+            agreed = False
     actual = {"servants": len(servant_records), "equips": len(equip_records)}
     for key in EXPECTED_COUNT_KEYS:
         if key not in expected:
             if required:
                 reasons.append(
                     "completeness verification is required but expected_counts.%s is "
-                    "missing: both servants and equips must be declared independently" % key
+                    "missing: both servants and equips must be declared" % key
                 )
-            # Even in default mode an undeclared count means completeness for
+            # Even in default mode an undeclared count means agreement for
             # that file could not be established.
-            verified = False
+            agreed = False
             continue
         declared = expected[key]
         if not _is_int(declared) or declared < 0:
@@ -484,7 +489,7 @@ def _check_expected_counts(manifest, servant_records, equip_records, reasons, re
                 "manifest expected_counts.%s must be a non-negative integer, got %r"
                 % (key, declared)
             )
-            verified = False
+            agreed = False
             continue
         found = actual[key]
         if found < declared:
@@ -493,14 +498,14 @@ def _check_expected_counts(manifest, servant_records, equip_records, reasons, re
                 "%d record(s) missing (a partial export is never assembled into a roster)"
                 % (key, declared, found, declared - found)
             )
-            verified = False
+            agreed = False
         elif found > declared:
             reasons.append(
                 "dropped-record check: manifest expected_counts.%s=%d but %d parsed - "
                 "%d unexpected record(s)" % (key, declared, found, found - declared)
             )
-            verified = False
-    return COMPLETENESS_VERIFIED if verified else COMPLETENESS_UNVERIFIED
+            agreed = False
+    return COUNTS_AGREE if agreed else COUNTS_UNVERIFIED
 
 
 def _check_record_identity(accepted, servant_records, reasons):
@@ -560,11 +565,13 @@ def validate_export(manifest, servant_records, equip_records=(), require_complet
     """Validate a synthetic export in memory. Raises ExportNotVerified.
 
     ``require_completeness=True`` enables the explicit completeness-
-    verification mode: the manifest must independently declare valid
-    servants AND equips counts that match the records exactly. The default
-    stays permissive for compatibility - declared counts are still checked
-    whenever present, and the returned export is labelled UNVERIFIED for
-    completeness when none were declared.
+    verification mode: the manifest must declare valid servants AND equips
+    counts and both must match the records exactly. The default stays
+    permissive for compatibility - declared counts are still checked whenever
+    present, and the returned export is labelled COUNTS_UNVERIFIED when no
+    complete count set was declared. Even in the required mode HOLMES
+    establishes count AGREEMENT only: it cannot verify that the declared
+    counts were derived independently of the records.
     """
     reasons = []
     if not isinstance(servant_records, (list, tuple)) or not servant_records:
@@ -588,7 +595,7 @@ def validate_export(manifest, servant_records, equip_records=(), require_complet
             accepted.append((index, atlas_id))
 
     _check_record_identity(accepted, servant_records, reasons)
-    completeness = _check_expected_counts(
+    count_agreement = _check_expected_counts(
         manifest,
         servant_records,
         equip_records,
@@ -606,7 +613,7 @@ def validate_export(manifest, servant_records, equip_records=(), require_complet
         servants=tuple(servant_records),
         equips=tuple(equip_records),
         waived_gates=waived,
-        completeness=completeness,
+        count_agreement=count_agreement,
     )
 
 
@@ -796,11 +803,13 @@ def load_export_dir(path, require_completeness=False):
     checks as ``validate_export``. Any problem raises ExportNotVerified.
 
     ``require_completeness=True`` additionally requires the manifest to
-    declare independent, valid and exactly matching servants and equips
-    counts. Without it a loaded export that declares no counts is labelled
-    UNVERIFIED for completeness: its manifest hash matches the files, but a
+    declare valid servants and equips counts and both to match exactly.
+    Without it a loaded export that declares no complete count set is
+    labelled COUNTS_UNVERIFIED: its manifest hash matches the files, but a
     matching hash alone cannot prove that no record was dropped before the
-    manifest was written.
+    manifest was written. In either case the exported label records count
+    AGREEMENT only - HOLMES cannot establish that the declared counts were
+    derived independently of the records.
 
     Each file is read exactly ONCE: the same bytes that are hashed against the
     manifest are the bytes that are parsed, so there is no check-then-re-read

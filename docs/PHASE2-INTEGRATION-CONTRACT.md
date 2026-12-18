@@ -45,6 +45,11 @@ and the HOLMES corrections record (`docs/SPEC-CORRECTIONS.md`, SC-1..SC-7).
   it stays unresolved with a recorded reason and resume point.
 - **R**: readable from the in-game UI. **D**: derived by joining offline
   Atlas static data. **U**: unfetched/blocked - stays null, never guessed.
+- **Count agreement**: the manifest's declared servants/equips counts are
+  valid and equal the parsed record counts (HOLMES label `COUNTS_AGREE`,
+  otherwise `COUNTS_UNVERIFIED`). It is NOT proof of completeness: the counts
+  could have been derived from the same records, and HOLMES cannot establish
+  their provenance.
 
 ### 2.1 Synthetic fixtures are not verification
 
@@ -122,17 +127,20 @@ JSONL, one servant record and one equip record per item, plus a run manifest.
 - Capture configuration: submenus visited, sort keys and filters used
   (recorded as logged deviations), pages, counts, skipped/duplicate cells.
 - Parked list with park reason and resume point per item.
-- Expected record counts for servants and equips, supplied INDEPENDENTLY of
-  the record files themselves (a count derived from the file being checked
-  could not detect a dropped record). A mismatch is a refusal - fewer parsed
-  than declared means dropped records, more means unexpected ones - never a
-  partial roster. Independence is the whole point: a manifest hash that
-  matches the data files proves only that the bytes are the ones the manifest
-  describes, NOT that no record was dropped before the manifest was written,
-  so a matching hash alone can never prove completeness. HOLMES labels an
-  export without such counts UNVERIFIED for completeness, and its explicit
-  completeness-verification mode requires both counts to be present, valid
-  and exactly matching.
+- Expected record counts for servants and equips. Independence from the
+  record files is a REQUIREMENT on the producer: a count derived from the
+  file being checked could not detect a dropped record. A mismatch is a
+  refusal - fewer parsed than declared means dropped records, more means
+  unexpected ones - never a partial roster. A manifest hash that matches the
+  data files proves only that the bytes are the ones the manifest describes,
+  NOT that no record was dropped before the manifest was written, so a
+  matching hash alone can never prove completeness. HOLMES can verify that
+  DECLARED counts match the parsed records (labelled `COUNTS_AGREE`, else
+  `COUNTS_UNVERIFIED`), and its explicit completeness-verification mode
+  (`require_completeness`) requires both counts to be present, valid and
+  exactly matching - but HOLMES cannot establish that the declared counts
+  were derived independently, so the label is count agreement, never proven
+  completeness.
 - Gate record: the predeclared gate report path and SHA-256, constants hash
   taken BEFORE the run, and the A1-A6 verdicts.
 - `account_id_recorded: false`; no credential/save content.
@@ -204,9 +212,10 @@ when all of the following are true:
     count is declared independently, and a shorter file is a dropped record,
     not a smaller roster.
 16. A matching manifest hash is NOT proof of completeness: the hash covers
-    the same files being checked. Completeness requires independently
-    supplied record counts, and an export without them is UNVERIFIED for
-    completeness - never assumed complete.
+    the same files being checked. Count agreement (declared counts equal to
+    parsed records) is NOT proof either - HOLMES cannot establish that the
+    declared counts were independently derived. An export without a complete
+    declared count set is COUNTS_UNVERIFIED - never assumed complete.
 
 ## 8. Versioning, hashing and provenance expectations
 
@@ -228,13 +237,12 @@ when all of the following are true:
 ## 9. HOLMES consumption rules (fail-closed)
 
 - HOLMES reads only a VERIFIED export, never a raw capture directory.
-- Completeness is a label, not an assumption: an import accepted without
-  independent record counts is UNVERIFIED for completeness and is never
-  presented as complete. The completeness-verification mode must be enabled
-  by the consumer, never by the manifest declaring itself complete.
-- A matching declared count is labelled `DECLARED_COUNTS_MATCH`. This verifies
-  agreement with parsed records only; count provenance and capture completeness
-  require separate evidence from the producer.
+- Completeness is a label, not an assumption: an import accepted without a
+  complete declared count set is `COUNTS_UNVERIFIED` and is never presented
+  as complete. `COUNTS_AGREE` records that declared counts matched the parsed
+  records - not that they were independently derived. The
+  completeness-verification mode must be enabled by the consumer, never by
+  the manifest declaring itself complete.
 - Every U field stays null; any composition that requires it is UNKNOWN
   (parked), never guessed.
 - PASS on a composition means the O1 arithmetic completed on known inputs
@@ -252,8 +260,9 @@ when all of the following are true:
 - [ ] Rarity readable and class+rarity agreement enforced (A3).
 - [ ] G-H resolved: ID system and sort direction recorded.
 - [ ] Manifest complete: hashes, guest identity, app version, Atlas snapshot.
-- [ ] Independent servant and equip counts declared and matched (without
-      them the export is UNVERIFIED for completeness).
+- [ ] Servant and equip counts declared and matched (without them the export
+      is COUNTS_UNVERIFIED), with their independence from the record files
+      evidenced by the producer's process - HOLMES can check agreement only.
 - [ ] Parked list included; no park treated as an accept.
 - [ ] CE Phase 0 passed before any real CE inventory is used.
 - [ ] U-10 policy decided before any CE ATK term enters O1.

@@ -12,9 +12,11 @@ Covers the verification gaps closed in the Phase 1 hardening pass:
    record index;
 4. the explicit completeness-verification mode (``require_completeness``):
    missing, null, partial, invalid or mismatched counts are refused, fully
-   declared matching counts are accepted and labelled VERIFIED, and exports
-   without counts stay accepted by default but are labelled UNVERIFIED - a
-   matching manifest hash alone cannot prove completeness.
+   declared matching counts are accepted and labelled COUNTS_AGREE, and
+   exports without counts stay accepted by default but are labelled
+   COUNTS_UNVERIFIED - a matching manifest hash alone cannot prove
+   completeness, and even matching counts establish AGREEMENT only, never
+   that the counts were derived independently.
 
 All fixtures are synthetic (``tests.synthetic_bundle`` /
 ``tests.test_mock_export`` helpers); Phase 2 remains BLOCKED and no real
@@ -314,8 +316,8 @@ class TestCompletenessModeInMemory(unittest.TestCase):
             [_equip_placeholder()],
             require_completeness=True,
         )
-        self.assertTrue(export.is_completeness_verified())
-        self.assertEqual(export.completeness, mock_export.COMPLETENESS_VERIFIED)
+        self.assertTrue(export.counts_agree())
+        self.assertEqual(export.count_agreement, mock_export.COUNTS_AGREE)
 
     def test_empty_count_object_refused(self):
         exc = _refused(
@@ -335,25 +337,32 @@ class TestCompletenessModeInMemory(unittest.TestCase):
         self.assertIn("unknown key 'servent'", " ".join(exc.reasons))
 
 
-class TestCompletenessLabelDefaultMode(unittest.TestCase):
-    """Default behaviour is unchanged; completeness is labelled, never assumed."""
+class TestCountAgreementLabelDefaultMode(unittest.TestCase):
+    """Default behaviour is unchanged; count agreement is labelled, never assumed."""
+
+    def test_label_vocabulary_describes_agreement_only(self):
+        # The vocabulary must never read as proven completeness again.
+        self.assertEqual(mock_export.COUNTS_AGREE, "COUNTS_AGREE")
+        self.assertEqual(mock_export.COUNTS_UNVERIFIED, "COUNTS_UNVERIFIED")
+        self.assertFalse(hasattr(mock_export, "COMPLETENESS_VERIFIED"))
 
     def test_absent_counts_accepted_and_labelled_unverified(self):
         export = mock_export.validate_export(_manifest(), [_servant()])
-        self.assertEqual(export.completeness, mock_export.COMPLETENESS_UNVERIFIED)
-        self.assertFalse(export.is_completeness_verified())
+        self.assertEqual(export.count_agreement, mock_export.COUNTS_UNVERIFIED)
+        self.assertFalse(export.counts_agree())
 
     def test_partial_counts_accepted_by_default_but_labelled_unverified(self):
         export = mock_export.validate_export(
             _manifest(expected_counts={"servants": 1}), [_servant()]
         )
-        self.assertFalse(export.is_completeness_verified())
+        self.assertFalse(export.counts_agree())
 
-    def test_matching_counts_labelled_verified(self):
+    def test_matching_counts_labelled_agreement(self):
         export = mock_export.validate_export(
             _manifest(expected_counts={"servants": 1, "equips": 0}), [_servant()]
         )
-        self.assertTrue(export.is_completeness_verified())
+        self.assertTrue(export.counts_agree())
+        self.assertEqual(export.count_agreement, mock_export.COUNTS_AGREE)
 
     def test_mismatched_counts_still_refused_by_default(self):
         exc = _refused(self, _manifest(expected_counts={"servants": 2}), [_servant()])
@@ -384,7 +393,7 @@ class TestCompletenessModeThroughTheLoader(unittest.TestCase):
             self._truncated_dir(root)
             export = mock_export.load_export_dir(root)
             self.assertEqual(len(export.servants), 1)
-            self.assertFalse(export.is_completeness_verified())
+            self.assertFalse(export.counts_agree())
 
     def test_truncated_hash_consistent_file_refused_in_required_mode(self):
         with tempfile.TemporaryDirectory() as root:
@@ -412,20 +421,26 @@ class TestCompletenessModeThroughTheLoader(unittest.TestCase):
             }
             _save_manifest(root, manifest)
             export = mock_export.load_export_dir(root, require_completeness=True)
-            self.assertTrue(export.is_completeness_verified())
+            self.assertTrue(export.counts_agree())
             self.assertFalse(export.is_real_integration())
             self.assertEqual(mock_export.PHASE2_STATUS, "BLOCKED")
 
-    def test_a_count_matching_a_truncated_file_passes_documented_limitation(self):
-        # expected_counts is only as trustworthy as its INDEPENDENT provenance:
-        # a count derived from (or matching) the truncated file cannot detect
-        # the loss. The mode enforces declaration and agreement, not the truth
-        # of the declared count - see the contract's provenance requirement.
+    def test_truncated_export_with_matching_counts_passes_count_check_but_provenance_unverified(self):
+        # The declared counts were made to match the truncated file, so the
+        # count check passes: it compares declared values with parsed records.
+        # Nothing establishes that the counts came from a source independent
+        # of those records, so the label records agreement only - never
+        # proven completeness.
         with tempfile.TemporaryDirectory() as root:
             self._truncated_dir(root, expected_counts={"servants": 1, "equips": 1})
             export = mock_export.load_export_dir(root, require_completeness=True)
-            self.assertEqual(len(export.servants), 1)
-            self.assertTrue(export.is_completeness_verified())
+            self.assertEqual(len(export.servants), 1)  # one record was dropped
+            self.assertTrue(export.counts_agree())
+            self.assertEqual(export.count_agreement, mock_export.COUNTS_AGREE)
+            # Agreement vocabulary only: no completeness or verification claim.
+            self.assertNotIn("COMPLETE", export.count_agreement)
+            self.assertFalse(hasattr(export, "completeness"))
+            self.assertFalse(hasattr(export, "is_completeness_verified"))
 
 
 if __name__ == "__main__":
