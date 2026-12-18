@@ -26,7 +26,10 @@ Declared assumptions (none silent):
   required_class, support). A non-finite O1 score is also rejected, never
   ranked.
 - top-K ranks SCORED parties by O1 descending, then by svtId tuple ascending;
-  parked parties are reported separately, sorted by svtId tuple.
+  parked parties are reported separately, sorted by svtId tuple. Scores are
+  rounded to 3 decimals exactly as production
+  ``damage.turn_damage(...)["mean"]``, so ties match production ranking, and
+  the prune bound carries a declared 0.0005 rounding allowance.
 - The prune uses a STRICT upper-bound test (prune only when
   upper_bound < current K-th score), so a tied candidate with a smaller
   svtId tuple is never dropped.
@@ -186,15 +189,19 @@ def servant_main(atlas, entry, enemy, random_mod=1.0):
 def party_score(atlas, party, enemy):
     """O1 mean for a party, or None (UNKNOWN / parked) - never a guess.
 
+    The score is ROUNDED to 3 decimals exactly like production
+    ``damage.turn_damage(...)["mean"]``, so ties and ranking match production.
+
     A non-finite score is a data/atlas defect, not an UNKNOWN game field: it
     is REJECTED (SearchInputError), never ranked.
     """
     if enemy.attribute is None:
         return None
     try:
-        score = damage.main_term(atlas, party, enemy, 1.0) + damage.chain_term(atlas, party)
+        raw = damage.main_term(atlas, party, enemy, 1.0) + damage.chain_term(atlas, party)
     except (KeyError, ValueError):
         return None
+    score = round(raw, 3)
     if not math.isfinite(score):
         raise SearchInputError(
             "non-finite O1 score for party %r; refusing to rank"
@@ -234,6 +241,11 @@ def chain_upper_bound(atlas, roster):
 # the bound (summed in a different order than damage.main_term) can never drop
 # a true winner or tie. The prune test stays STRICT (<), so ties are kept.
 ROUNDING_MARGIN = 1e-9
+
+# Half of the 3-decimal quantum: the production O1 mean is rounded to 3
+# decimals, so a rounded score can exceed the raw value by up to 0.0005. The
+# bound adds this allowance before any prune comparison.
+ROUNDING_ALLOWANCE = 0.0005
 
 
 def _conservative(value):
@@ -322,7 +334,7 @@ def pruned_topk(atlas, roster, enemy, k, max_cost=None, required_class=None, sup
                 and all(math.isfinite(m) and m >= 0.0 for m in mains)
             )
         if prune_active:
-            chain_bound = _conservative(raw_chain_bound)
+            chain_bound = _conservative(raw_chain_bound) + ROUNDING_ALLOWANCE
     stats["prune_active"] = prune_active
     top = []
     parked = []

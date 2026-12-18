@@ -59,6 +59,13 @@ class _VaryingRateAtlas(SyntheticAtlas):
         return super().constant(name)
 
 
+class _LowRateAtlas(SyntheticAtlas):
+    """Reported rounding reproducer: tiny rates make raw scores nearly equal."""
+
+    CONSTANTS = {"ATTACK_RATE": 1, "CHAINBONUS_BUSTER_RATE": 200}
+    CLASS_ATTACK_RATE = {name: 1 for name in SyntheticAtlas.CLASS_ATTACK_RATE}
+
+
 def _seeded_case(case_index, seed=4312):
     """Replay the documented seeded generator up to ``case_index`` (0-based).
 
@@ -429,7 +436,7 @@ class TestSyntheticSearchExperiment(unittest.TestCase):
         self.assertEqual(
             [row["svt_ids"] for row in top], [[2, 6, 7], [2, 4, 7], [4, 6, 7]]
         )
-        self.assertAlmostEqual(top[2]["o1"], 27164.260888, places=6)
+        self.assertAlmostEqual(top[2]["o1"], 27164.261, places=6)
         pruned, _p, _stats = experiment.pruned_topk(
             self.atlas, roster, REPORTED_ENEMY, 3
         )
@@ -450,11 +457,45 @@ class TestSyntheticSearchExperiment(unittest.TestCase):
             )
         self.assertNotEqual(old_pruned, top)
         self.assertEqual(old_pruned[2]["svt_ids"], [1, 2, 7])
-        self.assertAlmostEqual(old_pruned[2]["o1"], 27095.288954666674, places=6)
+        self.assertAlmostEqual(old_pruned[2]["o1"], 27095.289, places=6)
         # Root cause: the old bound was below the actual chain term of the
         # true third party.
         winner = tuple(entry for entry in roster if entry.svt_id in (4, 6, 7))
         self.assertLess(old_bound(self.atlas, roster), damage.chain_term(self.atlas, winner))
+
+    def test_scores_align_with_production_rounded_mean(self):
+        for party in combinations(self.roster, 3):
+            self.assertEqual(
+                experiment.party_score(self.atlas, party, ENEMY),
+                damage.turn_damage(self.atlas, party, ENEMY)["mean"],
+            )
+
+    def test_reported_rounding_tie_matches_production_ranking(self):
+        atlas = _LowRateAtlas()
+        enemy = EnemyScenario("ROUND", "saber", "human", "synthetic")
+        roster = experiment.make_roster(
+            [
+                experiment.make_entry(index, atk, "saber", "human", ("arts",) * 5)
+                for index, atk in enumerate((10000, 10000, 10000, 10001), start=1)
+            ]
+        )
+        raw_scores = {
+            tuple(entry.svt_id for entry in party): damage.main_term(atlas, party, enemy, 1.0)
+            + damage.chain_term(atlas, party)
+            for party in combinations(roster, 3)
+        }
+        # Raw scores differ, but the production 3-decimal mean ties them all.
+        self.assertEqual(len({round(value, 3) for value in raw_scores.values()}), 1)
+        self.assertGreater(len({round(value, 9) for value in raw_scores.values()}), 1)
+        expected = [[1, 2, 3], [1, 2, 4]]
+        self.assertEqual(
+            [row["svt_ids"] for row in experiment.exhaustive_topk(atlas, roster, enemy, 2)[0]],
+            expected,
+        )
+        self.assertEqual(
+            [row["svt_ids"] for row in experiment.pruned_topk(atlas, roster, enemy, 2)[0]],
+            expected,
+        )
 
 
 if __name__ == "__main__":
