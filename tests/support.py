@@ -49,8 +49,10 @@ def requires_frozen_data(available, reason):
     is injected so every test in the class reports a failure instead of a
     skip. A ``setUp`` the class already defines (or inherits) is PRESERVED:
     it runs first, then the strict failure is raised, so its behaviour and
-    side effects are unchanged. If the preserved ``setUp`` raises, that error
-    is reported as usual - the run fails either way.
+    side effects are unchanged. A ``SkipTest`` raised by the preserved
+    ``setUp`` is converted into the strict failure, carrying the original
+    skip reason - strict mode never passes by skipping. Any other exception
+    propagates unchanged.
     """
 
     def decorate(obj):
@@ -63,7 +65,13 @@ def requires_frozen_data(available, reason):
 
             def setUp(self):
                 if original_setup is not None:
-                    original_setup(self)
+                    try:
+                        original_setup(self)
+                    except unittest.SkipTest as exc:
+                        self.fail(
+                            "%s (the preserved setUp skipped: %s)"
+                            % (_strict_message(reason), exc)
+                        )
                 self.fail(_strict_message(reason))
 
             obj.setUp = setUp
