@@ -53,9 +53,11 @@ likely at every drawn position). So the exact chain expectation would be
 | 15 | 1.000000 | 1.000000 |
 
 Reading: the approximation equals the exact value only at B = 0 and B = 15.
-For every 0 < B < 15 it OVERESTIMATES, most severely where the exact value is
-small (B = 3: 1.2% vs 0.8%; B = 5: 2.20% vs 3.70%). At the thirds deck
-(B = 5) the approximation is 68.5% too high in probability.
+For every 0 < B < 15 it OVERESTIMATES: the relative gap is largest at small B,
+where the exact value is smallest (B = 1: exact 0% vs 0.030%; B = 2: exact 0%
+vs 0.237%; B = 3: 0.220% vs 0.800%; B = 5: 2.198% vs 3.704%). At the thirds
+deck (B = 5) the approximation is 68.5% too high in probability
+(0.037037 vs 0.021978).
 
 ## Impact on the O1 chain term (model expectations, not measurements)
 
@@ -88,13 +90,20 @@ Offline, standard library only:
 
 ```text
 python -m unittest tests.test_damage.TestOrderedDrawOracle
+python -m unittest tests.test_damage.TestOrderedDrawOracleSynthetic
 ```
 
-The oracle enumerates all 15*14*13 = 2,730 ordered draws and compares against
-the marginal form; the chain test enumerates the all-Buster draws for every
-B = 0..15. The damage/class constants come from the external frozen Atlas
-snapshot declared in `config/example.json` (tests skip by design when it is
-absent).
+Both classes enumerate all 15*14*13 = 2,730 ordered draws and compare the
+enumeration against the marginal form; the chain test enumerates the
+all-Buster draws for every B = 0..15.
+
+- `TestOrderedDrawOracle` runs against the external FROZEN Atlas snapshot
+  declared in `config/example.json` - the snapshot-backed V4/V5 evidence line.
+  It is skipped by design when the snapshot is absent.
+- `TestOrderedDrawOracleSynthetic` runs against the EXPLICITLY SYNTHETIC Atlas
+  test double in `tests/synthetic_atlas.py`. It runs on any host without the
+  snapshot and is NOT V4 evidence: its invented values are never compared with
+  the frozen snapshot.
 
 ## Limitations
 
