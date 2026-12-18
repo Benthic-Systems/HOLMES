@@ -16,7 +16,12 @@ no live/device code. Public repository:
 The package also carries a SYNTHETIC-ONLY mock export adapter
 (`holmes/mock_export.py`) with contract, smoke, fuzz and boundary tests. It is
 a test double for the Phase 2 integration contract - NOT SAINTGRAPH
-integration, and no real export is claimed verified.
+integration, and no real export is claimed verified. An export is labelled
+`COUNTS_AGREE` only when the manifest's declared record counts match the
+parsed records, and `COUNTS_UNVERIFIED` otherwise; `require_completeness=True`
+refuses anything less than fully declared, valid and matching counts. Even
+then this is count agreement: HOLMES cannot establish that the declared
+counts were derived independently, so it never claims export completeness.
 
 **Phase 2 remains BLOCKED** pending SAINTGRAPH G-A/G-B and CE handling.
 `docs/PHASE2-INTEGRATION-CONTRACT.md` records the export contract; it does not
@@ -131,8 +136,19 @@ python -m unittest discover
   `<ZEROSAIL_PART2_EVIDENCE>` placeholder; set `HOLMES_CONFIG` to a private
   local config to run them (see `config/README.md`). When the snapshot is
   absent those tests are skipped by design, never failed.
+- Strict verification: set `HOLMES_STRICT=1` to turn missing-frozen-data
+  skips into FAILURES, so a verification run cannot pass by skipping the
+  V1..V8 gate (`HOLMES_STRICT=1 python -m unittest discover`; PowerShell:
+  `$env:HOLMES_STRICT="1"` first). Environmental skips (real-symlink tests
+  without the host privilege) are unaffected.
 - The synthetic fixtures are deterministic (`tests/synthetic_bundle.py`); all
   mock-export fixtures are marked synthetic and are not SAINTGRAPH data.
+- Count agreement is explicit: a loaded export without a complete declared
+  count set is labelled `COUNTS_UNVERIFIED` (a matching manifest hash cannot
+  prove completeness), and the completeness-verification mode refuses
+  missing, null, partial, invalid or mismatched counts. The label records
+  agreement only - it cannot prove the counts were independently derived.
+  Default behaviour is unchanged.
 
 ## Relationship to other tools
 
