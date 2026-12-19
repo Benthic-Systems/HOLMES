@@ -131,7 +131,9 @@ JSONL, one servant record and one equip record per item, plus a run manifest.
 
 - run id (UTC), schema version, export tool identity and version.
 - Guest identity: build fingerprint, kernel, display mode, FGO app version
-  (`2.141.1` / `506` readback).
+  readback (record the version the guest actually reports: `2.141.1` / `506`
+  was the 2026-12-17 readback and is server-rejected; `2.142.0` / `507` is
+  the current required JP version, pinned 2026-12-18).
 - Atlas snapshot identity: snapshot hash (`4b00c8`), dataVer (`2744`), plus
   every source file's path/size/SHA-256.
 - Capture configuration: submenus visited, sort keys and filters used
