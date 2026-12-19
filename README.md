@@ -1,6 +1,6 @@
 # HOLMES
 
-HOLMES is an offline team-composition planner for Fate/Grand Order research. It compares declared parties against example enemy scenarios using a single expected-damage objective.
+HOLMES is an offline team-composition planner for Fate/Grand Order research. It compares declared parties against example enemy scenarios using expected damage per turn as its single objective.
 
 ## Status
 
@@ -21,7 +21,13 @@ python -m holmes.cli run --config path/to/local-config.json
 python -m holmes.cli gate --config path/to/local-config.json --out-dir path/to/output
 ```
 
-The gate writes validation results to the output directory. Tests that require the local reference data may be skipped when it is unavailable.
+The gate writes validation results to the output directory and exits with a nonzero code if validation fails. Its `inputs.csv` includes absolute local paths, so keep the generated output private.
+
+Tests that require the local reference data may be skipped when it is unavailable. To require that data for verification, set `HOLMES_STRICT=1` and point `HOLMES_CONFIG` at your local configuration.
+
+```sh
+HOLMES_CONFIG=path/to/local-config.json HOLMES_STRICT=1 python -m unittest discover
+```
 
 ## Documentation
 
