@@ -169,11 +169,13 @@ class TestPathBoundaries(unittest.TestCase):
 
 class TestFixedFileBoundaries(unittest.TestCase):
     def test_record_file_symlink_refused(self):
-        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as outside:
+        with tempfile.TemporaryDirectory() as root:
             synthetic_bundle.build_bundle(root)
-            target = os.path.join(outside, "servants.bin")
-            with open(target, "wb") as fh:
-                fh.write(b"{}\n")
+            # Target inside the export root: the path-escape check passes and
+            # the dedicated symlink refusal is reached. A target outside is
+            # refused earlier by the escape check (covered by
+            # test_symlinked_entry_outside_root_refused above).
+            target = os.path.join(root, "gate-report.txt")
             os.remove(os.path.join(root, "servants.jsonl"))
             _symlink_or_skip(self, target, os.path.join(root, "servants.jsonl"))
             reasons = _refusal_reasons(self, root)
