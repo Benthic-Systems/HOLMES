@@ -223,17 +223,38 @@ def cmd_gate(args):
 SUPERSEDED_RANKINGS_NAME = "o1-results.superseded.json"
 
 
+def _superseded_rankings_path(o1_path):
+    """First free collision-safe name for a superseded ranking file.
+
+    Deterministic (no clock, no RNG - the package stays time/RNG-free for
+    V7): `o1-results.superseded.json`, then `.1`, `.2`, ... so every
+    superseded ranking is preserved instead of overwritten.
+
+    SINGLE-WRITER ASSUMPTION: the bundle directory has one writer (the gate
+    command). The name is chosen against existing files without a lock, so
+    two concurrent writers could still pick the same free name; concurrent
+    writers of one output directory are out of scope.
+    """
+    directory = os.path.dirname(o1_path)
+    candidate = os.path.join(directory, SUPERSEDED_RANKINGS_NAME)
+    index = 0
+    while os.path.exists(candidate):
+        index += 1
+        candidate = os.path.join(directory, "o1-results.superseded.%d.json" % index)
+    return candidate
+
+
 def _supersede_stale_rankings(o1_path):
     """Move a stale o1-results.json aside after a failed gate.
 
     A FAIL is STOP: no new rankings are generated, and rankings from an
     earlier run must not keep looking valid in the same bundle directory.
-    The stale bytes are preserved under an explicitly non-current name
-    instead of being deleted.
+    Every stale file is preserved under an explicitly non-current,
+    collision-safe name instead of being deleted or overwritten.
     """
     if not os.path.exists(o1_path):
         return None
-    target = os.path.join(os.path.dirname(o1_path), SUPERSEDED_RANKINGS_NAME)
+    target = _superseded_rankings_path(o1_path)
     os.replace(o1_path, target)
     return target
 

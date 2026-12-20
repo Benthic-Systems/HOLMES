@@ -105,6 +105,49 @@ class GateCliTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.out_dir, "o1-results.json")))
         self.assertFalse(os.path.exists(os.path.join(self.out_dir, "o1-results.superseded.json")))
 
+    def test_repeated_failures_preserve_every_superseded_ranking(self):
+        os.makedirs(self.out_dir)
+        contents = [
+            b'{"ranking": "failed run 1"}\n',
+            b'{"ranking": "failed run 2"}\n',
+            b'{"ranking": "failed run 3"}\n',
+        ]
+        for content in contents:
+            with open(os.path.join(self.out_dir, "o1-results.json"), "wb") as fh:
+                fh.write(content)
+            exit_code, compute, _ = self._run_gate_cli("FAIL")
+            self.assertEqual(exit_code, 1)
+            compute.assert_not_called()
+            # o1-results.json is absent after every failed gate...
+            self.assertFalse(os.path.exists(os.path.join(self.out_dir, "o1-results.json")))
+        # ...and no earlier superseded ranking was overwritten.
+        self.assertEqual(self._read("o1-results.superseded.json", "rb"), contents[0])
+        self.assertEqual(self._read("o1-results.superseded.1.json", "rb"), contents[1])
+        self.assertEqual(self._read("o1-results.superseded.2.json", "rb"), contents[2])
+
+    def test_existing_superseded_files_are_never_overwritten(self):
+        os.makedirs(self.out_dir)
+        existing = {
+            "o1-results.superseded.json": b"earlier failure 1\n",
+            "o1-results.superseded.1.json": b"earlier failure 2\n",
+        }
+        for name, content in existing.items():
+            with open(os.path.join(self.out_dir, name), "wb") as fh:
+                fh.write(content)
+        with open(os.path.join(self.out_dir, "o1-results.json"), "wb") as fh:
+            fh.write(b"new stale ranking\n")
+
+        exit_code, compute, _ = self._run_gate_cli("FAIL")
+
+        self.assertEqual(exit_code, 1)
+        compute.assert_not_called()
+        for name, content in existing.items():
+            self.assertEqual(self._read(name, "rb"), content, name)
+        self.assertEqual(
+            self._read("o1-results.superseded.2.json", "rb"), b"new stale ranking\n"
+        )
+        self.assertFalse(os.path.exists(os.path.join(self.out_dir, "o1-results.json")))
+
     def test_passing_gate_still_writes_rankings_and_exits_zero(self):
         exit_code, compute, stdout = self._run_gate_cli("PASS")
 
