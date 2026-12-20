@@ -33,12 +33,48 @@ FROZEN_DATA_KEYS = (
 def load_config(path):
     with open(path, "r", encoding="utf-8") as fh:
         config = json.load(fh)
+    if not isinstance(config, dict):
+        raise ValueError(
+            "config root must be a JSON object, got %s" % type(config).__name__
+        )
     config["_config_path"] = os.path.abspath(path)
     return config
 
 
+def _is_non_empty_string(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _validate_entries(problems, entries, kind):
+    """Shared id checks: every entry is an object with a unique id."""
+    seen = set()
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            problems.append(
+                "%s %d must be an object, got %s" % (kind, index, type(entry).__name__)
+            )
+            continue
+        entry_id = entry.get("id")
+        if not _is_non_empty_string(entry_id):
+            problems.append("%s %d must declare a non-empty string id" % (kind, index))
+            continue
+        if "@" in entry_id:
+            problems.append(
+                "%s id %r contains '@': composition identifiers ('party@scenario') "
+                "would be ambiguous" % (kind, entry_id)
+            )
+        if entry_id in seen:
+            problems.append(
+                "%s id %r is declared more than once: result identifiers would be ambiguous"
+                % (kind, entry_id)
+            )
+        seen.add(entry_id)
+
+
 def validate_config(config):
     """Return a list of problems; empty means valid."""
+    if not isinstance(config, dict):
+        return ["config must be a JSON object, got %s" % type(config).__name__]
     problems = []
     for key in REQUIRED_KEYS:
         if key not in config:
@@ -57,19 +93,63 @@ def validate_config(config):
     if config.get("weighted_sum") not in (None, False):
         problems.append("weighted_sum is declared but no weighted sum is adopted")
     frozen = config.get("frozen_data") or {}
+    if not isinstance(frozen, dict):
+        problems.append("frozen_data must be an object")
+        frozen = {}
     for key in FROZEN_DATA_KEYS:
         value = frozen.get(key)
         if not value:
             problems.append("frozen_data.%s is not set" % key)
+        elif not isinstance(value, str):
+            problems.append(
+                "frozen_data.%s must be a string path, got %s" % (key, type(value).__name__)
+            )
         elif not os.path.exists(value):
             problems.append("frozen_data.%s does not exist: %s" % (key, value))
-    roster = config.get("roster_path")
-    if roster and not os.path.exists(roster):
-        problems.append("roster_path does not exist: %s" % roster)
-    for party in config.get("parties") or []:
-        if len(party.get("servants") or []) != 3:
-            problems.append("party %r must declare exactly 3 servants" % party.get("id"))
-    for scenario in config.get("scenarios") or []:
-        if not scenario.get("enemy_class"):
-            problems.append("scenario %r has no enemy_class" % scenario.get("id"))
+    if "roster_path" in config:
+        roster = config["roster_path"]
+        if not isinstance(roster, str):
+            problems.append(
+                "roster_path must be a string path, got %s" % type(roster).__name__
+            )
+        elif not roster.strip():
+            problems.append("roster_path must be a non-empty string path")
+        elif not os.path.exists(roster):
+            problems.append("roster_path does not exist: %s" % roster)
+
+    parties = config.get("parties")
+    if not isinstance(parties, list):
+        problems.append("parties must be a list of party objects")
+        parties = []
+    elif not parties:
+        problems.append("parties is empty: a ranking run needs at least one party")
+    _validate_entries(problems, parties, "party")
+    for index, party in enumerate(parties):
+        if not isinstance(party, dict):
+            continue
+        name = party.get("id") if _is_non_empty_string(party.get("id")) else "#%d" % index
+        servants = party.get("servants")
+        if not isinstance(servants, list):
+            problems.append("party %r must declare servants as a list" % name)
+        elif len(servants) != 3:
+            problems.append("party %r must declare exactly 3 servants" % name)
+        elif not all(_is_non_empty_string(label) for label in servants):
+            problems.append("party %r servants must be non-empty roster labels" % name)
+
+    scenarios = config.get("scenarios")
+    if not isinstance(scenarios, list):
+        problems.append("scenarios must be a list of scenario objects")
+        scenarios = []
+    elif not scenarios:
+        problems.append("scenarios is empty: a ranking run needs at least one scenario")
+    _validate_entries(problems, scenarios, "scenario")
+    for index, scenario in enumerate(scenarios):
+        if not isinstance(scenario, dict):
+            continue
+        name = scenario.get("id") if _is_non_empty_string(scenario.get("id")) else "#%d" % index
+        if not _is_non_empty_string(scenario.get("enemy_class")):
+            problems.append("scenario %r has no enemy_class" % name)
+        attribute = scenario.get("enemy_attribute")
+        if attribute is not None and not _is_non_empty_string(attribute):
+            problems.append("scenario %r enemy_attribute must be a string or null" % name)
     return problems
