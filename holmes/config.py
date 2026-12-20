@@ -31,8 +31,13 @@ FROZEN_DATA_KEYS = (
 
 
 def load_config(path):
-    with open(path, "r", encoding="utf-8") as fh:
-        config = json.load(fh)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            config = json.load(fh)
+    except OSError as exc:
+        raise ValueError("cannot read config %s: %s" % (path, exc)) from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError("config %s is not valid JSON: %s" % (path, exc)) from exc
     if not isinstance(config, dict):
         raise ValueError(
             "config root must be a JSON object, got %s" % type(config).__name__

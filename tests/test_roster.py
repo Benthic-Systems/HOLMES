@@ -133,6 +133,16 @@ class PartyLabelResolutionTest(unittest.TestCase):
             party_by_labels(roster, ["Nemo", "Other", "Nemo"])
         self.assertIn("duplicate roster label", str(caught.exception))
 
+    def test_missing_label_is_a_clear_value_error(self):
+        roster = [
+            self._slot("A", 403700),
+            self._slot("B", 105900),
+            self._slot("C", 405300),
+        ]
+        with self.assertRaises(ValueError) as caught:
+            party_by_labels(roster, ["A", "B", "Missing"])
+        self.assertIn("no servant labelled", str(caught.exception))
+
     def test_unique_labels_resolve_in_declared_order(self):
         roster = [
             self._slot("Nemo", 403700),

@@ -25,7 +25,7 @@ import sys
 
 from . import gate as gate_mod
 from . import search
-from .atlas import AtlasSnapshot
+from .atlas import AtlasSnapshot, MissingStaticField, ProvenanceError
 from .config import load_config, validate_config
 from .model import EnemyScenario
 from .objective import (
@@ -33,6 +33,7 @@ from .objective import (
     DECISION_SOURCE,
     OBJECTIVE_ID,
     OBJECTIVE_NAME,
+    UnsupportedObjective,
     check_objective,
     ranking_policy,
 )
@@ -404,10 +405,19 @@ def build_parser():
     return parser
 
 
+# Expected input errors are reported concisely at the CLI boundary.
+# Anything not listed here keeps its traceback for debugging.
+EXPECTED_INPUT_ERRORS = (ValueError, UnsupportedObjective, MissingStaticField, ProvenanceError)
+
+
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except EXPECTED_INPUT_ERRORS as exc:
+        sys.stderr.write("holmes: error: %s\n" % exc)
+        return 1
 
 
 if __name__ == "__main__":

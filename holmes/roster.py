@@ -52,8 +52,13 @@ def _roster_int(record, key, index):
 
 def load_roster(path, atlas):
     """Load the example roster JSON and join frozen Atlas fields."""
-    with open(path, "r", encoding="utf-8") as fh:
-        data = json.load(fh)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except OSError as exc:
+        raise ValueError("cannot read roster %s: %s" % (path, exc)) from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError("roster %s is not valid JSON: %s" % (path, exc)) from exc
     if not isinstance(data, dict):
         raise ValueError("roster root must be a JSON object, got %s" % type(data).__name__)
     if data.get("account_id_recorded") is not False:
@@ -137,7 +142,7 @@ def party_by_labels(roster, labels):
     party = []
     for label in labels:
         if label not in by_label:
-            raise KeyError("roster has no servant labelled %r" % label)
+            raise ValueError("roster has no servant labelled %r" % label)
         party.append(by_label[label])
     if len(party) != 3:
         raise ValueError("a Phase 1 party must declare exactly 3 front-line servants")
