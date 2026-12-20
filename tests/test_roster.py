@@ -75,6 +75,27 @@ class RosterFileTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_roster(self._write(payload), self.atlas)
 
+    def test_fractional_number_is_refused_not_truncated(self):
+        payload = self._base()
+        payload["servants"][0]["atk_displayed"] = 1.5
+        with self.assertRaises(ValueError) as caught:
+            load_roster(self._write(payload), self.atlas)
+        self.assertIn("atk_displayed", str(caught.exception))
+
+    def test_non_finite_number_is_refused(self):
+        for value in (float("inf"), float("-inf"), float("nan")):
+            payload = self._base()
+            payload["servants"][0]["hp_displayed"] = value
+            with self.assertRaises(ValueError) as caught:
+                load_roster(self._write(payload), self.atlas)
+            self.assertIn("hp_displayed", str(caught.exception))
+
+    def test_integral_float_is_still_accepted(self):
+        payload = self._base()
+        payload["servants"][0]["atk_displayed"] = 5.0
+        slots = load_roster(self._write(payload), self.atlas)
+        self.assertEqual(slots[0].atk_displayed, 5)
+
     def test_non_object_root_is_refused(self):
         with self.assertRaises(ValueError) as caught:
             load_roster(self._write([]), self.atlas)

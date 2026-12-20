@@ -14,6 +14,7 @@ included)". They are in-game DISPLAYED values: Fou is already inside them
 """
 
 import json
+import math
 
 from .model import D, R, ServantSlot, U
 
@@ -36,9 +37,14 @@ def _roster_int(record, key, index):
         raise ValueError(
             "roster servant %d field %r must be an integer, got %r" % (index, key, value)
         )
+    if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
+        raise ValueError(
+            "roster servant %d field %r must be a whole finite number, got %r"
+            % (index, key, value)
+        )
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError(
             "roster servant %d field %r must be an integer, got %r" % (index, key, value)
         )

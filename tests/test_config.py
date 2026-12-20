@@ -158,6 +158,31 @@ class TestConfigValidation(unittest.TestCase):
             any("enemy_attribute must be a string or null" in p for p in validate_config(bad))
         )
 
+    def test_at_sign_in_ids_rejected_because_composition_ids_collide(self):
+        # "A@B" + "C" and "A" + "B@C" both format as the composition id "A@B@C".
+        self.assertEqual("%s@%s" % ("A@B", "C"), "%s@%s" % ("A", "B@C"))
+        bad = dict(self.config)
+        bad["parties"] = [
+            {"id": "A@B", "servants": ["a", "b", "c"]},
+            {"id": "C", "servants": ["d", "e", "f"]},
+        ]
+        bad["scenarios"] = [
+            {"id": "C", "enemy_class": "saber"},
+            {"id": "B@C", "enemy_class": "archer"},
+        ]
+        problems = validate_config(bad)
+        self.assertTrue(any("@" in problem for problem in problems), problems)
+
+    def test_falsey_roster_path_rejected(self):
+        for value in (None, "", 0):
+            bad = dict(self.config)
+            bad["roster_path"] = value
+            problems = validate_config(bad)
+            self.assertTrue(
+                any("roster_path" in problem for problem in problems),
+                "roster_path %r was not rejected: %s" % (value, problems),
+            )
+
     def test_non_object_config_rejected(self):
         self.assertTrue(validate_config(["not", "an", "object"]))
 

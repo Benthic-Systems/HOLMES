@@ -58,6 +58,11 @@ def _validate_entries(problems, entries, kind):
         if not _is_non_empty_string(entry_id):
             problems.append("%s %d must declare a non-empty string id" % (kind, index))
             continue
+        if "@" in entry_id:
+            problems.append(
+                "%s id %r contains '@': composition identifiers ('party@scenario') "
+                "would be ambiguous" % (kind, entry_id)
+            )
         if entry_id in seen:
             problems.append(
                 "%s id %r is declared more than once: result identifiers would be ambiguous"
@@ -101,11 +106,16 @@ def validate_config(config):
             )
         elif not os.path.exists(value):
             problems.append("frozen_data.%s does not exist: %s" % (key, value))
-    roster = config.get("roster_path")
-    if roster and not isinstance(roster, str):
-        problems.append("roster_path must be a string path, got %s" % type(roster).__name__)
-    elif roster and not os.path.exists(roster):
-        problems.append("roster_path does not exist: %s" % roster)
+    if "roster_path" in config:
+        roster = config["roster_path"]
+        if not isinstance(roster, str):
+            problems.append(
+                "roster_path must be a string path, got %s" % type(roster).__name__
+            )
+        elif not roster.strip():
+            problems.append("roster_path must be a non-empty string path")
+        elif not os.path.exists(roster):
+            problems.append("roster_path does not exist: %s" % roster)
 
     parties = config.get("parties")
     if not isinstance(parties, list):
