@@ -141,122 +141,193 @@ def cmd_run(args):
 
 def cmd_gate(args):
     config_path = os.path.abspath(args.config)
-    config, atlas, roster = _load_everything(config_path)
     out_dir = os.path.abspath(args.out_dir)
-    os.makedirs(out_dir, exist_ok=True)
+    stage = "input loading"
+    preserved = {}
+    try:
+        # A previous bundle must never keep looking current: retire it before
+        # this attempt can fail or overwrite any of its files. Every file is
+        # preserved under a collision-safe ".superseded" name.
+        _retire_previous_bundle(out_dir, preserved)
+        config, atlas, roster = _load_everything(config_path)
+        os.makedirs(out_dir, exist_ok=True)
 
-    # 1. Constants FIRST, before any check runs.
-    constants_text = gate_mod.constants_canonical_json()
-    constants_path = os.path.join(out_dir, "gate-constants.json")
-    constants_bytes = _write_text(constants_path, constants_text)
-    constants_sha = _sha256_bytes(constants_bytes)
+        # 1. Constants FIRST, before any check runs.
+        constants_text = gate_mod.constants_canonical_json()
+        constants_path = os.path.join(out_dir, "gate-constants.json")
+        constants_bytes = _write_text(constants_path, constants_text)
+        constants_sha = _sha256_bytes(constants_bytes)
 
-    # 2. Run V1..V8.
-    gate_result = gate_mod.run_gate(atlas, config_path)
+        # 2. Run V1..V8.
+        stage = "validation gate"
+        gate_result = gate_mod.run_gate(atlas, config_path)
 
-    # 3. O1 output on the same frozen inputs - ONLY when the gate passed.
-    #    A FAIL is STOP (spec section 6.2): no ranking is generated, written
-    #    or published from a failed gate.
-    run_output = None
-    if gate_result["overall"] == "PASS":
-        run_output = compute_run(config, atlas, roster)
+        # 3. O1 output on the same frozen inputs - ONLY when the gate passed.
+        #    A FAIL is STOP (spec section 6.2): no ranking is generated,
+        #    written or published from a failed gate.
+        run_output = None
+        if gate_result["overall"] == "PASS":
+            run_output = compute_run(config, atlas, roster)
 
-    # 4. Inputs: every frozen source actually read, plus roster and config.
-    input_rows = [f.as_input_row("frozen Atlas/mechanics input") for f in atlas.inputs()]
-    for path, role in ((config["roster_path"], "example roster"), (config_path, "config")):
-        with open(path, "rb") as fh:
-            data = fh.read()
-        input_rows.append(
-            {
-                "role": role,
-                "path": os.path.abspath(path),
-                "bytes": len(data),
-                "sha256": _sha256_bytes(data),
-                "pinned": "n/a",
-            }
-        )
-    inputs_text = _inputs_csv(input_rows)
+        # 4. Inputs: every frozen source actually read, plus roster and config.
+        stage = "evidence writing"
+        input_rows = [f.as_input_row("frozen Atlas/mechanics input") for f in atlas.inputs()]
+        for path, role in ((config["roster_path"], "example roster"), (config_path, "config")):
+            with open(path, "rb") as fh:
+                data = fh.read()
+            input_rows.append(
+                {
+                    "role": role,
+                    "path": os.path.abspath(path),
+                    "bytes": len(data),
+                    "sha256": _sha256_bytes(data),
+                    "pinned": "n/a",
+                }
+            )
+        inputs_text = _inputs_csv(input_rows)
 
-    # 5. Evidence files (manifest last, self-excluded). Diagnostic evidence
-    #    (constants, inputs, gate results, summary) is written on PASS and on
-    #    FAIL alike; rankings are written only on PASS.
-    written = [
-        ("gate-constants.json", constants_bytes),
-        ("inputs.csv", _write_text(os.path.join(out_dir, "inputs.csv"), inputs_text)),
-    ]
-    o1_path = os.path.join(out_dir, "o1-results.json")
-    if run_output is not None:
-        written.append(("o1-results.json", _write_text(o1_path, _canonical_json(run_output))))
-    else:
-        _supersede_stale_rankings(o1_path)
-    written.extend(
-        [
-            ("gate-results.json", _write_text(os.path.join(out_dir, "gate-results.json"), _canonical_json(gate_result))),
-            ("gate-summary.md", _write_text(os.path.join(out_dir, "gate-summary.md"), _summary_md(gate_result, constants_sha))),
+        # 5. Evidence files (manifest last, self-excluded). Diagnostic
+        #    evidence (constants, inputs, gate results, summary) is written on
+        #    PASS and on FAIL alike; rankings are written only on PASS.
+        written = [
+            ("gate-constants.json", constants_bytes),
+            ("inputs.csv", _write_text(os.path.join(out_dir, "inputs.csv"), inputs_text)),
         ]
-    )
-    manifest_rows = []
-    for name, data in written:
-        manifest_rows.append((name, len(data), _sha256_bytes(data)))
-    manifest_path = os.path.join(out_dir, "manifest.csv")
-    manifest_lines = ["file,bytes,sha256"] + ["%s,%d,%s" % row for row in manifest_rows]
-    manifest_bytes = _write_text(manifest_path, "\n".join(manifest_lines) + "\n")
-
-    sys.stdout.write(
-        "gate %s%s\n"
-        "constants_sha256 %s\n"
-        "manifest.csv %s\n"
-        % (
-            gate_result["overall"],
-            " - STOP" if gate_result["stop"] else "",
-            constants_sha,
-            _sha256_bytes(manifest_bytes),
+        o1_path = os.path.join(out_dir, "o1-results.json")
+        if run_output is not None:
+            written.append(("o1-results.json", _write_text(o1_path, _canonical_json(run_output))))
+        written.extend(
+            [
+                ("gate-results.json", _write_text(os.path.join(out_dir, "gate-results.json"), _canonical_json(gate_result))),
+                ("gate-summary.md", _write_text(os.path.join(out_dir, "gate-summary.md"), _summary_md(gate_result, constants_sha))),
+            ]
         )
-    )
-    if run_output is None:
-        sys.stdout.write("o1-results.json WITHHELD - gate did not pass (STOP)\n")
-    for row in gate_result["results"]:
-        sys.stdout.write("  %s %s\n" % (row["id"], row["verdict"]))
-    return 0 if gate_result["overall"] == "PASS" else 1
+        manifest_rows = []
+        for name, data in written:
+            manifest_rows.append((name, len(data), _sha256_bytes(data)))
+        manifest_path = os.path.join(out_dir, "manifest.csv")
+        manifest_lines = ["file,bytes,sha256"] + ["%s,%d,%s" % row for row in manifest_rows]
+        manifest_bytes = _write_text(manifest_path, "\n".join(manifest_lines) + "\n")
+
+        sys.stdout.write(
+            "gate %s%s\n"
+            "constants_sha256 %s\n"
+            "manifest.csv %s\n"
+            % (
+                gate_result["overall"],
+                " - STOP" if gate_result["stop"] else "",
+                constants_sha,
+                _sha256_bytes(manifest_bytes),
+            )
+        )
+        if run_output is None:
+            sys.stdout.write("o1-results.json WITHHELD - gate did not pass (STOP)\n")
+        for row in gate_result["results"]:
+            sys.stdout.write("  %s %s\n" % (row["id"], row["verdict"]))
+        return 0 if gate_result["overall"] == "PASS" else 1
+    except BaseException as exc:
+        # An interrupted attempt must not leave an earlier PASS bundle looking
+        # current; the record names the failed stage and preserved files.
+        _record_failed_attempt(out_dir, stage, exc, preserved)
+        raise
 
 
-SUPERSEDED_RANKINGS_NAME = "o1-results.superseded.json"
+# Every file one gate invocation owns in its evidence bundle. A new attempt
+# retires all of them before writing anything, and an interrupted attempt
+# retires whatever it left behind.
+FAILED_ATTEMPT_RECORD = "gate-attempt-failed.json"
+BUNDLE_FILES = (
+    "gate-constants.json",
+    "inputs.csv",
+    "o1-results.json",
+    "gate-results.json",
+    "gate-summary.md",
+    "manifest.csv",
+    FAILED_ATTEMPT_RECORD,
+)
 
 
-def _superseded_rankings_path(o1_path):
-    """First free collision-safe name for a superseded ranking file.
+def _superseded_path(path):
+    """First free collision-safe name for a superseded evidence file.
 
     Deterministic (no clock, no RNG - the package stays time/RNG-free for
-    V7): `o1-results.superseded.json`, then `.1`, `.2`, ... so every
-    superseded ranking is preserved instead of overwritten.
+    V7): `name.superseded.ext`, then `name.superseded.1.ext`, ... so every
+    file is preserved instead of overwritten.
 
     SINGLE-WRITER ASSUMPTION: the bundle directory has one writer (the gate
     command). The name is chosen against existing files without a lock, so
     two concurrent writers could still pick the same free name; concurrent
     writers of one output directory are out of scope.
     """
-    directory = os.path.dirname(o1_path)
-    candidate = os.path.join(directory, SUPERSEDED_RANKINGS_NAME)
+    directory, name = os.path.split(path)
+    stem, extension = os.path.splitext(name)
+    candidate = os.path.join(directory, "%s.superseded%s" % (stem, extension))
     index = 0
     while os.path.exists(candidate):
         index += 1
-        candidate = os.path.join(directory, "o1-results.superseded.%d.json" % index)
+        candidate = os.path.join(directory, "%s.superseded.%d%s" % (stem, index, extension))
     return candidate
 
 
-def _supersede_stale_rankings(o1_path):
-    """Move a stale o1-results.json aside after a failed gate.
-
-    A FAIL is STOP: no new rankings are generated, and rankings from an
-    earlier run must not keep looking valid in the same bundle directory.
-    Every stale file is preserved under an explicitly non-current,
-    collision-safe name instead of being deleted or overwritten.
-    """
-    if not os.path.exists(o1_path):
+def _supersede_file(path):
+    """Move one existing file to its first free superseded name."""
+    if not os.path.exists(path):
         return None
-    target = _superseded_rankings_path(o1_path)
-    os.replace(o1_path, target)
+    target = _superseded_path(path)
+    os.replace(path, target)
     return target
+
+
+def _retire_previous_bundle(out_dir, preserved):
+    """Retire every file of a previous gate bundle in ``out_dir``.
+
+    Runs before an attempt does any fallible work, so an earlier bundle can
+    never keep looking current - not even after an interrupted attempt.
+    ``preserved`` is updated in place (original name -> preserved name).
+    """
+    if not os.path.isdir(out_dir):
+        return
+    for name in BUNDLE_FILES:
+        target = _supersede_file(os.path.join(out_dir, name))
+        if target is not None:
+            preserved[name] = os.path.basename(target)
+
+
+def _record_failed_attempt(out_dir, stage, exc, preserved):
+    """Leave a clear failure record after an interrupted gate attempt.
+
+    Any bundle files still at the root are retired first, so the directory
+    cannot show a current-looking o1-results.json or manifest. The record
+    names the failed stage and the preserved files. It never masks the
+    original exception: filesystem errors here are ignored.
+    """
+    if not os.path.isdir(out_dir):
+        return None
+    for name in BUNDLE_FILES:
+        try:
+            target = _supersede_file(os.path.join(out_dir, name))
+        except OSError:
+            continue
+        if target is not None:
+            preserved[name] = os.path.basename(target)
+    record = {
+        "gate_attempt": "FAILED",
+        "current_bundle": False,
+        "stage": stage,
+        "error_type": type(exc).__name__,
+        "error": str(exc),
+        "preserved_files": preserved,
+        "note": (
+            "This attempt did not complete. No o1-results.json or manifest.csv "
+            "at the bundle root is current; earlier files are preserved under "
+            "'.superseded' names (see preserved_files)."
+        ),
+    }
+    try:
+        _write_text(os.path.join(out_dir, FAILED_ATTEMPT_RECORD), _canonical_json(record))
+    except OSError:
+        return None
+    return record
 
 
 def _inputs_csv(rows):

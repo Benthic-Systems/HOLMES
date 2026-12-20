@@ -2,8 +2,11 @@
 
 A failed V1..V8 gate is STOP: no O1 ranking may be generated or written,
 the diagnostic evidence is preserved, the exit code is nonzero, and a stale
-o1-results.json from an earlier run must not keep looking valid. The frozen
-loaders are stubbed, so these tests run without the external Atlas snapshot.
+o1-results.json from an earlier run must not keep looking valid. An
+INTERRUPTED attempt (input-loading error, gate exception, writing failure)
+must retire the previous bundle the same way and record the failure. The
+frozen loaders are stubbed, so these tests run without the external Atlas
+snapshot.
 """
 
 import contextlib
@@ -71,6 +74,21 @@ class GateCliTest(unittest.TestCase):
     def _read(self, name, mode="r"):
         with open(os.path.join(self.out_dir, name), mode) as fh:
             return fh.read()
+
+    def _write_previous_bundle(self):
+        os.makedirs(self.out_dir)
+        bundle = {
+            "gate-constants.json": b'{"gate_version": "1"}\n',
+            "inputs.csv": b"role,path,bytes,sha256,pinned\n",
+            "o1-results.json": b'{"ranking": "previous pass"}\n',
+            "gate-results.json": b'{"overall": "PASS", "stop": false}\n',
+            "gate-summary.md": b"# previous PASS\n",
+            "manifest.csv": b"file,bytes,sha256\n",
+        }
+        for name, content in bundle.items():
+            with open(os.path.join(self.out_dir, name), "wb") as fh:
+                fh.write(content)
+        return bundle
 
     def test_failed_gate_writes_no_rankings_and_exits_nonzero(self):
         os.makedirs(self.out_dir)
@@ -157,6 +175,82 @@ class GateCliTest(unittest.TestCase):
         self.assertEqual(json.loads(self._read("o1-results.json")), {"synthetic": "ranking"})
         self.assertIn("o1-results.json,", self._read("manifest.csv"))
         self.assertNotIn("Rankings WITHHELD", self._read("gate-summary.md"))
+
+
+    def test_input_loading_error_retires_previous_bundle(self):
+        previous = self._write_previous_bundle()
+        with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()), mock.patch.object(
+            cli, "_load_everything", side_effect=SystemExit("config invalid: synthetic")
+        ):
+            cli.main(["gate", "--config", self.config_path, "--out-dir", self.out_dir])
+
+        self.assertFalse(os.path.exists(os.path.join(self.out_dir, "o1-results.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.out_dir, "manifest.csv")))
+        self.assertEqual(self._read("o1-results.superseded.json", "rb"), previous["o1-results.json"])
+        self.assertEqual(self._read("manifest.superseded.csv", "rb"), previous["manifest.csv"])
+        record = json.loads(self._read("gate-attempt-failed.json"))
+        self.assertEqual(record["stage"], "input loading")
+        self.assertEqual(record["error_type"], "SystemExit")
+        self.assertFalse(record["current_bundle"])
+        self.assertEqual(
+            record["preserved_files"]["o1-results.json"], "o1-results.superseded.json"
+        )
+
+    def test_gate_exception_retires_previous_bundle(self):
+        previous = self._write_previous_bundle()
+        with self.assertRaises(RuntimeError), contextlib.redirect_stdout(io.StringIO()), mock.patch.object(
+            cli, "_load_everything", return_value=(self.config, _FakeAtlas(), [])
+        ), mock.patch.object(
+            cli.gate_mod, "run_gate", side_effect=RuntimeError("synthetic gate crash")
+        ):
+            cli.main(["gate", "--config", self.config_path, "--out-dir", self.out_dir])
+
+        self.assertFalse(os.path.exists(os.path.join(self.out_dir, "o1-results.json")))
+        self.assertEqual(self._read("o1-results.superseded.json", "rb"), previous["o1-results.json"])
+        # The constants written by the aborted attempt are retired as well.
+        self.assertTrue(os.path.exists(os.path.join(self.out_dir, "gate-constants.superseded.json")))
+        self.assertTrue(os.path.exists(os.path.join(self.out_dir, "gate-constants.superseded.1.json")))
+        record = json.loads(self._read("gate-attempt-failed.json"))
+        self.assertEqual(record["stage"], "validation gate")
+        self.assertEqual(record["error_type"], "RuntimeError")
+
+        # A later successful run retires the failure record and writes a
+        # complete bundle again.
+        exit_code, _, _ = self._run_gate_cli("PASS")
+        self.assertEqual(exit_code, 0)
+        self.assertFalse(os.path.exists(os.path.join(self.out_dir, "gate-attempt-failed.json")))
+        self.assertTrue(os.path.exists(os.path.join(self.out_dir, "gate-attempt-failed.superseded.json")))
+        self.assertTrue(os.path.exists(os.path.join(self.out_dir, "o1-results.json")))
+
+    def test_interrupted_evidence_writing_retires_partial_bundle(self):
+        previous = self._write_previous_bundle()
+        real_write = cli._write_text
+
+        def flaky_write(path, text):
+            if os.path.basename(path) == "gate-results.json":
+                raise OSError("synthetic disk failure")
+            return real_write(path, text)
+
+        with self.assertRaises(OSError), contextlib.redirect_stdout(io.StringIO()), mock.patch.object(
+            cli, "_load_everything", return_value=(self.config, _FakeAtlas(), [])
+        ), mock.patch.object(
+            cli.gate_mod, "run_gate", return_value=_gate_result("PASS")
+        ), mock.patch.object(
+            cli, "compute_run", return_value={"synthetic": "ranking"}
+        ), mock.patch.object(cli, "_write_text", side_effect=flaky_write):
+            cli.main(["gate", "--config", self.config_path, "--out-dir", self.out_dir])
+
+        self.assertFalse(os.path.exists(os.path.join(self.out_dir, "o1-results.json")))
+        self.assertEqual(self._read("o1-results.superseded.json", "rb"), previous["o1-results.json"])
+        # The fresh ranking written before the interruption is preserved too,
+        # but no longer under the current name.
+        self.assertEqual(
+            json.loads(self._read("o1-results.superseded.1.json", "rb")),
+            {"synthetic": "ranking"},
+        )
+        record = json.loads(self._read("gate-attempt-failed.json"))
+        self.assertEqual(record["stage"], "evidence writing")
+        self.assertEqual(record["error_type"], "OSError")
 
 
 if __name__ == "__main__":
