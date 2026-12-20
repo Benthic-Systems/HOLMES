@@ -27,24 +27,58 @@ EXAMPLE_ROSTER_LABELS = {
 }
 
 
+def _roster_int(record, key, index):
+    """One required integer roster field, with a clear error instead of KeyError."""
+    if key not in record:
+        raise ValueError("roster servant %d is missing %r" % (index, key))
+    value = record[key]
+    if isinstance(value, bool):
+        raise ValueError(
+            "roster servant %d field %r must be an integer, got %r" % (index, key, value)
+        )
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ValueError(
+            "roster servant %d field %r must be an integer, got %r" % (index, key, value)
+        )
+
+
 def load_roster(path, atlas):
     """Load the example roster JSON and join frozen Atlas fields."""
     with open(path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError("roster root must be a JSON object, got %s" % type(data).__name__)
     if data.get("account_id_recorded") is not False:
         raise ValueError("roster manifest must declare account_id_recorded: false")
+    records = data.get("servants")
+    if not isinstance(records, list) or not records:
+        raise ValueError("roster 'servants' must be a non-empty list")
     slots = []
-    for record in data["servants"]:
-        svt_id = int(record["svt_id"])
+    for index, record in enumerate(records):
+        if not isinstance(record, dict):
+            raise ValueError(
+                "roster servant %d must be an object, got %s"
+                % (index, type(record).__name__)
+            )
+        svt_id = _roster_int(record, "svt_id", index)
+        atk_displayed = _roster_int(record, "atk_displayed", index)
+        hp_displayed = _roster_int(record, "hp_displayed", index)
+        label = record.get("label")
+        if label is None:
+            label = EXAMPLE_ROSTER_LABELS.get(svt_id, str(svt_id))
+        elif not isinstance(label, str) or not label.strip():
+            raise ValueError("roster servant %d label must be a non-empty string" % index)
         nice = atlas.servant(svt_id)
         cards = tuple(CARD_KEY_TO_NAME[str(key)] for key in nice["cards"])
         if len(cards) != 5:
             raise ValueError("servant %s has %d cards, expected 5" % (svt_id, len(cards)))
         slot = ServantSlot(
-            label=record.get("label") or EXAMPLE_ROSTER_LABELS.get(svt_id, str(svt_id)),
+            label=label,
             svt_id=svt_id,
-            atk_displayed=int(record["atk_displayed"]),
-            hp_displayed=int(record["hp_displayed"]),
+            atk_displayed=atk_displayed,
+            hp_displayed=hp_displayed,
             class_name=nice["className"],
             attribute=nice["attribute"],
             cards=cards,
@@ -81,8 +115,19 @@ def load_roster(path, atlas):
 
 
 def party_by_labels(roster, labels):
-    """Resolve a declared party (list of labels) to roster slots, in order."""
-    by_label = {slot.label: slot for slot in roster}
+    """Resolve a declared party (list of labels) to roster slots, in order.
+
+    A duplicated roster label is refused: resolving it silently would pick the
+    last servant with that label and rank the wrong composition.
+    """
+    by_label = {}
+    for slot in roster:
+        if slot.label in by_label:
+            raise ValueError(
+                "duplicate roster label %r: a party reference would be ambiguous"
+                % slot.label
+            )
+        by_label[slot.label] = slot
     party = []
     for label in labels:
         if label not in by_label:

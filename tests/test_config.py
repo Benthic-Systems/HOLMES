@@ -89,6 +89,88 @@ class TestConfigValidation(unittest.TestCase):
         bad["parties"] = [{"id": "P", "servants": ["a", "b"]}]
         self.assertTrue(any("exactly 3" in p for p in validate_config(bad)))
 
+    def test_empty_parties_rejected(self):
+        bad = dict(self.config)
+        bad["parties"] = []
+        self.assertTrue(any("parties is empty" in p for p in validate_config(bad)))
+
+    def test_empty_scenarios_rejected(self):
+        bad = dict(self.config)
+        bad["scenarios"] = []
+        self.assertTrue(any("scenarios is empty" in p for p in validate_config(bad)))
+
+    def test_duplicate_party_id_rejected(self):
+        bad = dict(self.config)
+        bad["parties"] = [
+            {"id": "P", "servants": ["a", "b", "c"]},
+            {"id": "P", "servants": ["d", "e", "f"]},
+        ]
+        self.assertTrue(
+            any("declared more than once" in p and "'P'" in p for p in validate_config(bad))
+        )
+
+    def test_duplicate_scenario_id_rejected(self):
+        bad = dict(self.config)
+        bad["scenarios"] = [
+            {"id": "S", "enemy_class": "saber"},
+            {"id": "S", "enemy_class": "archer"},
+        ]
+        self.assertTrue(
+            any("declared more than once" in p and "'S'" in p for p in validate_config(bad))
+        )
+
+    def test_non_object_entries_rejected(self):
+        bad = dict(self.config)
+        bad["parties"] = ["not-a-party"]
+        bad["scenarios"] = [42]
+        problems = validate_config(bad)
+        self.assertTrue(any("party 0 must be an object" in p for p in problems))
+        self.assertTrue(any("scenario 0 must be an object" in p for p in problems))
+
+    def test_missing_ids_rejected(self):
+        bad = dict(self.config)
+        bad["parties"] = [{"servants": ["a", "b", "c"]}]
+        bad["scenarios"] = [{"enemy_class": "saber"}]
+        problems = validate_config(bad)
+        self.assertTrue(any("party 0 must declare a non-empty string id" in p for p in problems))
+        self.assertTrue(any("scenario 0 must declare a non-empty string id" in p for p in problems))
+
+    def test_non_string_paths_rejected(self):
+        bad = dict(self.config)
+        bad["roster_path"] = 5
+        bad["frozen_data"] = dict(self.config["frozen_data"])
+        bad["frozen_data"]["ce_dir"] = 5
+        problems = validate_config(bad)
+        self.assertTrue(any("roster_path must be a string" in p for p in problems))
+        self.assertTrue(any("frozen_data.ce_dir must be a string" in p for p in problems))
+
+    def test_party_servants_must_be_strings(self):
+        bad = dict(self.config)
+        bad["parties"] = [{"id": "P", "servants": ["a", 2, "c"]}]
+        self.assertTrue(
+            any("servants must be non-empty roster labels" in p for p in validate_config(bad))
+        )
+
+    def test_scenario_attribute_type_checked(self):
+        bad = dict(self.config)
+        bad["scenarios"] = [{"id": "S", "enemy_class": "saber", "enemy_attribute": 5}]
+        self.assertTrue(
+            any("enemy_attribute must be a string or null" in p for p in validate_config(bad))
+        )
+
+    def test_non_object_config_rejected(self):
+        self.assertTrue(validate_config(["not", "an", "object"]))
+
+    def test_load_config_rejects_non_object_root(self):
+        from holmes.config import load_config
+
+        path = os.path.join(self._tmp.name, "list-config.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("[]")
+        with self.assertRaises(ValueError) as caught:
+            load_config(path)
+        self.assertIn("JSON object", str(caught.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
