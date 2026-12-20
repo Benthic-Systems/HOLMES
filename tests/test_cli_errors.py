@@ -131,6 +131,32 @@ class CliErrorReportingTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self._run()
 
+    def test_unexpected_value_error_keeps_its_traceback(self):
+        # A plain ValueError is not an input error: it must not be swallowed
+        # by the CLI boundary as if the user's file were wrong.
+        with mock.patch.object(
+            cli, "_load_everything", return_value=({"roster_path": "unused"}, object(), [])
+        ), mock.patch.object(
+            cli, "compute_run", side_effect=ValueError("unexpected programming bug")
+        ):
+            with self.assertRaises(ValueError):
+                self._run()
+
+    def test_invalid_utf8_config_names_the_file(self):
+        path = os.path.join(self.root, "bad-utf8.json")
+        with open(path, "wb") as fh:
+            fh.write(b"\xff\xfe{")
+        exit_code, _, stderr = self._main(["run", "--config", path])
+        self.assertEqual(exit_code, 1)
+        self.assertIn("config %s is not valid UTF-8" % path, stderr)
+
+    def test_invalid_utf8_roster_names_the_file(self):
+        with open(self.roster_path, "wb") as fh:
+            fh.write(b"\xff\xfe{")
+        exit_code, _, stderr = self._run()
+        self.assertEqual(exit_code, 1)
+        self.assertIn("roster %s is not valid UTF-8" % self.roster_path, stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

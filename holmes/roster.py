@@ -16,6 +16,7 @@ included)". They are in-game DISPLAYED values: Fou is already inside them
 import json
 import math
 
+from .errors import InputError
 from .model import D, R, ServantSlot, U
 
 CARD_KEY_TO_NAME = {"1": "arts", "2": "buster", "3": "quick"}
@@ -31,21 +32,21 @@ EXAMPLE_ROSTER_LABELS = {
 def _roster_int(record, key, index):
     """One required integer roster field, with a clear error instead of KeyError."""
     if key not in record:
-        raise ValueError("roster servant %d is missing %r" % (index, key))
+        raise InputError("roster servant %d is missing %r" % (index, key))
     value = record[key]
     if isinstance(value, bool):
-        raise ValueError(
+        raise InputError(
             "roster servant %d field %r must be an integer, got %r" % (index, key, value)
         )
     if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
-        raise ValueError(
+        raise InputError(
             "roster servant %d field %r must be a whole finite number, got %r"
             % (index, key, value)
         )
     try:
         return int(value)
     except (TypeError, ValueError, OverflowError):
-        raise ValueError(
+        raise InputError(
             "roster servant %d field %r must be an integer, got %r" % (index, key, value)
         )
 
@@ -56,20 +57,22 @@ def load_roster(path, atlas):
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
     except OSError as exc:
-        raise ValueError("cannot read roster %s: %s" % (path, exc)) from exc
+        raise InputError("cannot read roster %s: %s" % (path, exc)) from exc
+    except UnicodeDecodeError as exc:
+        raise InputError("roster %s is not valid UTF-8: %s" % (path, exc)) from exc
     except json.JSONDecodeError as exc:
-        raise ValueError("roster %s is not valid JSON: %s" % (path, exc)) from exc
+        raise InputError("roster %s is not valid JSON: %s" % (path, exc)) from exc
     if not isinstance(data, dict):
-        raise ValueError("roster root must be a JSON object, got %s" % type(data).__name__)
+        raise InputError("roster root must be a JSON object, got %s" % type(data).__name__)
     if data.get("account_id_recorded") is not False:
-        raise ValueError("roster manifest must declare account_id_recorded: false")
+        raise InputError("roster manifest must declare account_id_recorded: false")
     records = data.get("servants")
     if not isinstance(records, list) or not records:
-        raise ValueError("roster 'servants' must be a non-empty list")
+        raise InputError("roster 'servants' must be a non-empty list")
     slots = []
     for index, record in enumerate(records):
         if not isinstance(record, dict):
-            raise ValueError(
+            raise InputError(
                 "roster servant %d must be an object, got %s"
                 % (index, type(record).__name__)
             )
@@ -80,7 +83,7 @@ def load_roster(path, atlas):
         if label is None:
             label = EXAMPLE_ROSTER_LABELS.get(svt_id, str(svt_id))
         elif not isinstance(label, str) or not label.strip():
-            raise ValueError("roster servant %d label must be a non-empty string" % index)
+            raise InputError("roster servant %d label must be a non-empty string" % index)
         nice = atlas.servant(svt_id)
         cards = tuple(CARD_KEY_TO_NAME[str(key)] for key in nice["cards"])
         if len(cards) != 5:
@@ -134,7 +137,7 @@ def party_by_labels(roster, labels):
     by_label = {}
     for slot in roster:
         if slot.label in by_label:
-            raise ValueError(
+            raise InputError(
                 "duplicate roster label %r: a party reference would be ambiguous"
                 % slot.label
             )
@@ -142,12 +145,12 @@ def party_by_labels(roster, labels):
     party = []
     for label in labels:
         if label not in by_label:
-            raise ValueError("roster has no servant labelled %r" % label)
+            raise InputError("roster has no servant labelled %r" % label)
         party.append(by_label[label])
     if len(party) != 3:
-        raise ValueError("a Phase 1 party must declare exactly 3 front-line servants")
+        raise InputError("a Phase 1 party must declare exactly 3 front-line servants")
     if len({slot.svt_id for slot in party}) != len(party):
-        raise ValueError(
+        raise InputError(
             "a party must declare distinct servants: the same servant cannot fill two slots"
         )
     return party

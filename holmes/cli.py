@@ -27,13 +27,13 @@ from . import gate as gate_mod
 from . import search
 from .atlas import AtlasSnapshot, MissingStaticField, ProvenanceError
 from .config import load_config, validate_config
+from .errors import InputError
 from .model import EnemyScenario
 from .objective import (
     DECISION_DATE,
     DECISION_SOURCE,
     OBJECTIVE_ID,
     OBJECTIVE_NAME,
-    UnsupportedObjective,
     check_objective,
     ranking_policy,
 )
@@ -406,8 +406,9 @@ def build_parser():
 
 
 # Expected input errors are reported concisely at the CLI boundary.
-# Anything not listed here keeps its traceback for debugging.
-EXPECTED_INPUT_ERRORS = (ValueError, UnsupportedObjective, MissingStaticField, ProvenanceError)
+# Anything not listed here - including a plain ValueError from a bug - keeps
+# its traceback for debugging.
+EXPECTED_INPUT_ERRORS = (InputError, MissingStaticField, ProvenanceError)
 
 
 def main(argv=None):

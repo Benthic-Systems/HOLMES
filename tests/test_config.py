@@ -186,6 +186,16 @@ class TestConfigValidation(unittest.TestCase):
     def test_non_object_config_rejected(self):
         self.assertTrue(validate_config(["not", "an", "object"]))
 
+    def test_load_config_raises_the_dedicated_input_error(self):
+        from holmes.config import load_config
+        from holmes.errors import InputError
+
+        path = os.path.join(self._tmp.name, "not-json.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        with self.assertRaises(InputError):
+            load_config(path)
+
     def test_load_config_rejects_non_object_root(self):
         from holmes.config import load_config
 

@@ -12,6 +12,8 @@ so any device/adb/emulator key is rejected rather than ignored.
 import json
 import os
 
+from .errors import InputError
+
 FORBIDDEN_KEYS = ("adb", "device", "emulator", "serial", "live_taps", "vm", "qemu")
 REQUIRED_KEYS = (
     "objective",
@@ -35,11 +37,13 @@ def load_config(path):
         with open(path, "r", encoding="utf-8") as fh:
             config = json.load(fh)
     except OSError as exc:
-        raise ValueError("cannot read config %s: %s" % (path, exc)) from exc
+        raise InputError("cannot read config %s: %s" % (path, exc)) from exc
+    except UnicodeDecodeError as exc:
+        raise InputError("config %s is not valid UTF-8: %s" % (path, exc)) from exc
     except json.JSONDecodeError as exc:
-        raise ValueError("config %s is not valid JSON: %s" % (path, exc)) from exc
+        raise InputError("config %s is not valid JSON: %s" % (path, exc)) from exc
     if not isinstance(config, dict):
-        raise ValueError(
+        raise InputError(
             "config root must be a JSON object, got %s" % type(config).__name__
         )
     config["_config_path"] = os.path.abspath(path)

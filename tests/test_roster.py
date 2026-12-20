@@ -11,6 +11,7 @@ import os
 import tempfile
 import unittest
 
+from holmes.errors import InputError
 from holmes.model import ServantSlot
 from holmes.roster import load_roster, party_by_labels
 
@@ -89,6 +90,12 @@ class RosterFileTest(unittest.TestCase):
             with self.assertRaises(ValueError) as caught:
                 load_roster(self._write(payload), self.atlas)
             self.assertIn("hp_displayed", str(caught.exception))
+
+    def test_roster_errors_use_the_dedicated_input_error(self):
+        payload = self._base()
+        del payload["servants"][0]["svt_id"]
+        with self.assertRaises(InputError):
+            load_roster(self._write(payload), self.atlas)
 
     def test_integral_float_is_still_accepted(self):
         payload = self._base()

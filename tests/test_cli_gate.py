@@ -18,6 +18,7 @@ import unittest
 from unittest import mock
 
 from holmes import cli
+from holmes.errors import InputError
 
 
 def _gate_result(overall):
@@ -170,7 +171,7 @@ class GateCliTest(unittest.TestCase):
         self._write_previous_bundle()
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()), mock.patch.object(
-            cli, "_load_everything", side_effect=ValueError("synthetic bad input")
+            cli, "_load_everything", side_effect=InputError("synthetic bad input")
         ):
             exit_code = cli.main(
                 ["gate", "--config", self.config_path, "--out-dir", self.out_dir]
@@ -181,6 +182,20 @@ class GateCliTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.out_dir, "o1-results.json")))
         record = json.loads(self._read("gate-attempt-failed.json"))
         self.assertEqual(record["stage"], "input loading")
+
+    def test_unexpected_value_error_keeps_traceback_and_records(self):
+        self._write_previous_bundle()
+        with self.assertRaises(ValueError), contextlib.redirect_stdout(io.StringIO()), mock.patch.object(
+            cli, "_load_everything", return_value=(self.config, _FakeAtlas(), [])
+        ), mock.patch.object(
+            cli.gate_mod, "run_gate", side_effect=ValueError("unexpected programming bug")
+        ):
+            cli.main(["gate", "--config", self.config_path, "--out-dir", self.out_dir])
+
+        self.assertFalse(os.path.exists(os.path.join(self.out_dir, "o1-results.json")))
+        record = json.loads(self._read("gate-attempt-failed.json"))
+        self.assertEqual(record["stage"], "validation gate")
+        self.assertEqual(record["error_type"], "ValueError")
 
     def test_passing_gate_still_writes_rankings_and_exits_zero(self):
         exit_code, compute, stdout = self._run_gate_cli("PASS")
