@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-tests:
+    name: Offline tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.14"]
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run the offline test suite
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m unittest discover -v 2>&1 | tee unittest.log
+      - name: Report skipped tests
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### Skipped tests (Python ${{ matrix.python-version }})"
+            echo ""
+            if [ -f unittest.log ] && grep -E '\.\.\. skipped' unittest.log; then
+              echo ""
+              echo "Skips are expected: the frozen Atlas snapshot is external and never committed, so data-dependent tests skip by design. CI never requires private frozen data."
+            else
+              echo "None."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

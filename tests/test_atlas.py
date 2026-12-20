@@ -6,10 +6,13 @@ The tamper test proves the pin is checked in both directions on a real frozen
 file.
 """
 
+import hashlib
+import json
 import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from holmes.atlas import (
     AtlasSnapshot,
@@ -90,6 +93,55 @@ class TestPinnedHashEnforcement(unittest.TestCase):
                 fh.write(b" ")
             with self.assertRaises(ProvenanceError):
                 FrozenFile(target)
+
+
+class TestVerifiedBytesAreTheBytesUsed(unittest.TestCase):
+    """FrozenFile must serve the exact bytes that passed SHA-256, not a re-read.
+
+    Regression: the pin used to be checked on one read and the file reopened
+    later, so a file changed between verification and use was consumed
+    unverified.
+    """
+
+    NAME = "NiceCard.json"
+
+    def _write(self, directory, content):
+        path = os.path.join(directory, self.NAME)
+        with open(path, "wb") as fh:
+            fh.write(content)
+        return path, hashlib.sha256(content).hexdigest().upper()
+
+    def test_file_changed_after_verification_is_not_served(self):
+        from holmes import atlas
+
+        with tempfile.TemporaryDirectory() as directory:
+            original = b'{"1": {"1": {"addAtk": 1000}}}\n'
+            path, pin = self._write(directory, original)
+            with mock.patch.dict(atlas.PINNED_INPUTS, {self.NAME: pin}):
+                frozen = FrozenFile(path)
+                # The file changes on disk after verification, before use.
+                with open(path, "wb") as fh:
+                    fh.write(b'{"tampered": true}\n')
+                self.assertEqual(frozen.size, len(original))
+                self.assertEqual(frozen.sha256, pin)
+                self.assertEqual(frozen.read_bytes(), original)
+                self.assertEqual(frozen.read_text(), original.decode("utf-8"))
+                self.assertEqual(frozen.read_json(), json.loads(original))
+                # A fresh load of the changed file is refused, never accepted.
+                with self.assertRaises(ProvenanceError):
+                    FrozenFile(path)
+
+    def test_file_changed_before_verification_is_refused(self):
+        from holmes import atlas
+
+        with tempfile.TemporaryDirectory() as directory:
+            original = b'{"ok": true}\n'
+            path, pin = self._write(directory, original)
+            with mock.patch.dict(atlas.PINNED_INPUTS, {self.NAME: pin}):
+                with open(path, "wb") as fh:
+                    fh.write(b'{"changed": true}\n')
+                with self.assertRaises(ProvenanceError):
+                    FrozenFile(path)
 
 
 if __name__ == "__main__":

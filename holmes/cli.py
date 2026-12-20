@@ -154,8 +154,12 @@ def cmd_gate(args):
     # 2. Run V1..V8.
     gate_result = gate_mod.run_gate(atlas, config_path)
 
-    # 3. O1 output on the same frozen inputs.
-    run_output = compute_run(config, atlas, roster)
+    # 3. O1 output on the same frozen inputs - ONLY when the gate passed.
+    #    A FAIL is STOP (spec section 6.2): no ranking is generated, written
+    #    or published from a failed gate.
+    run_output = None
+    if gate_result["overall"] == "PASS":
+        run_output = compute_run(config, atlas, roster)
 
     # 4. Inputs: every frozen source actually read, plus roster and config.
     input_rows = [f.as_input_row("frozen Atlas/mechanics input") for f in atlas.inputs()]
@@ -173,14 +177,24 @@ def cmd_gate(args):
         )
     inputs_text = _inputs_csv(input_rows)
 
-    # 5. Evidence files (manifest last, self-excluded).
+    # 5. Evidence files (manifest last, self-excluded). Diagnostic evidence
+    #    (constants, inputs, gate results, summary) is written on PASS and on
+    #    FAIL alike; rankings are written only on PASS.
     written = [
         ("gate-constants.json", constants_bytes),
         ("inputs.csv", _write_text(os.path.join(out_dir, "inputs.csv"), inputs_text)),
-        ("o1-results.json", _write_text(os.path.join(out_dir, "o1-results.json"), _canonical_json(run_output))),
-        ("gate-results.json", _write_text(os.path.join(out_dir, "gate-results.json"), _canonical_json(gate_result))),
-        ("gate-summary.md", _write_text(os.path.join(out_dir, "gate-summary.md"), _summary_md(gate_result, constants_sha))),
     ]
+    o1_path = os.path.join(out_dir, "o1-results.json")
+    if run_output is not None:
+        written.append(("o1-results.json", _write_text(o1_path, _canonical_json(run_output))))
+    else:
+        _supersede_stale_rankings(o1_path)
+    written.extend(
+        [
+            ("gate-results.json", _write_text(os.path.join(out_dir, "gate-results.json"), _canonical_json(gate_result))),
+            ("gate-summary.md", _write_text(os.path.join(out_dir, "gate-summary.md"), _summary_md(gate_result, constants_sha))),
+        ]
+    )
     manifest_rows = []
     for name, data in written:
         manifest_rows.append((name, len(data), _sha256_bytes(data)))
@@ -199,9 +213,29 @@ def cmd_gate(args):
             _sha256_bytes(manifest_bytes),
         )
     )
+    if run_output is None:
+        sys.stdout.write("o1-results.json WITHHELD - gate did not pass (STOP)\n")
     for row in gate_result["results"]:
         sys.stdout.write("  %s %s\n" % (row["id"], row["verdict"]))
     return 0 if gate_result["overall"] == "PASS" else 1
+
+
+SUPERSEDED_RANKINGS_NAME = "o1-results.superseded.json"
+
+
+def _supersede_stale_rankings(o1_path):
+    """Move a stale o1-results.json aside after a failed gate.
+
+    A FAIL is STOP: no new rankings are generated, and rankings from an
+    earlier run must not keep looking valid in the same bundle directory.
+    The stale bytes are preserved under an explicitly non-current name
+    instead of being deleted.
+    """
+    if not os.path.exists(o1_path):
+        return None
+    target = os.path.join(os.path.dirname(o1_path), SUPERSEDED_RANKINGS_NAME)
+    os.replace(o1_path, target)
+    return target
 
 
 def _inputs_csv(rows):
@@ -220,6 +254,12 @@ def _summary_md(gate_result, constants_sha):
         "- Constants SHA-256 (written before the run): `%s`" % constants_sha,
         "- Overall: **%s**%s" % (gate_result["overall"], " - STOP" if gate_result["stop"] else ""),
         "- Static, offline, no device. Any divergence is a FAIL and work stops.",
+    ]
+    if gate_result["stop"]:
+        lines.append(
+            "- Rankings WITHHELD: the gate did not pass, so no o1-results.json is written."
+        )
+    lines += [
         "",
         "| gate | verdict | arithmetic |",
         "|---|---|---|",

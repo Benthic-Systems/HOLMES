@@ -80,13 +80,21 @@ PINNED_INPUTS = {
 
 
 class FrozenFile:
-    """One verified frozen input file."""
+    """One verified frozen input file.
+
+    The file is read exactly ONCE: the buffer that is hashed is the buffer
+    served by read_bytes/read_text/read_json, so a file changed on disk
+    between verification and use can never be consumed.
+    """
 
     def __init__(self, path):
         self.path = path
         self.name = os.path.basename(path)
-        self.size = os.path.getsize(path)
-        self.sha256 = sha256_file(path)
+        with open(path, "rb") as fh:
+            data = fh.read()
+        self._data = data
+        self.size = len(data)
+        self.sha256 = hashlib.sha256(data).hexdigest().upper()
         pinned = PINNED_INPUTS.get(self.name)
         if pinned is None:
             raise ProvenanceError(
@@ -99,8 +107,8 @@ class FrozenFile:
             )
 
     def read_bytes(self):
-        with open(self.path, "rb") as fh:
-            return fh.read()
+        """The exact bytes that passed SHA-256 verification."""
+        return self._data
 
     def read_json(self):
         return json.loads(self.read_bytes().decode("utf-8"))
