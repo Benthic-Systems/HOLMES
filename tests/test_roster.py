@@ -11,6 +11,7 @@ import os
 import tempfile
 import unittest
 
+from holmes.errors import InputError
 from holmes.model import ServantSlot
 from holmes.roster import load_roster, party_by_labels
 
@@ -90,6 +91,12 @@ class RosterFileTest(unittest.TestCase):
                 load_roster(self._write(payload), self.atlas)
             self.assertIn("hp_displayed", str(caught.exception))
 
+    def test_roster_errors_use_the_dedicated_input_error(self):
+        payload = self._base()
+        del payload["servants"][0]["svt_id"]
+        with self.assertRaises(InputError):
+            load_roster(self._write(payload), self.atlas)
+
     def test_integral_float_is_still_accepted(self):
         payload = self._base()
         payload["servants"][0]["atk_displayed"] = 5.0
@@ -132,6 +139,16 @@ class PartyLabelResolutionTest(unittest.TestCase):
         with self.assertRaises(ValueError) as caught:
             party_by_labels(roster, ["Nemo", "Other", "Nemo"])
         self.assertIn("duplicate roster label", str(caught.exception))
+
+    def test_missing_label_is_a_clear_value_error(self):
+        roster = [
+            self._slot("A", 403700),
+            self._slot("B", 105900),
+            self._slot("C", 405300),
+        ]
+        with self.assertRaises(ValueError) as caught:
+            party_by_labels(roster, ["A", "B", "Missing"])
+        self.assertIn("no servant labelled", str(caught.exception))
 
     def test_unique_labels_resolve_in_declared_order(self):
         roster = [

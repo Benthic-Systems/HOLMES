@@ -19,6 +19,7 @@ yields UNKNOWN, never a guessed number.
 
 from . import damage
 from .atlas import MissingStaticField
+from .errors import InputError
 from .hardlimits import o1_hard_limit_block
 from .model import CompositionResult
 
@@ -59,7 +60,7 @@ def ranking_policy():
     }
 
 
-class UnsupportedObjective(Exception):
+class UnsupportedObjective(InputError):
     """Only O1 is declared; no weighted sum has been adopted."""
 
 
