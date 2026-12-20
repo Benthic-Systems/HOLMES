@@ -143,7 +143,7 @@ def cmd_gate(args):
     config_path = os.path.abspath(args.config)
     out_dir = os.path.abspath(args.out_dir)
     stage = "input loading"
-    preserved = {}
+    preserved = []
     try:
         # A previous bundle must never keep looking current: retire it before
         # this attempt can fail or overwrite any of its files. Every file is
@@ -283,14 +283,21 @@ def _retire_previous_bundle(out_dir, preserved):
 
     Runs before an attempt does any fallible work, so an earlier bundle can
     never keep looking current - not even after an interrupted attempt.
-    ``preserved`` is updated in place (original name -> preserved name).
+    ``preserved`` is appended to in place: one entry per moved file, so a
+    name retired again later never erases an earlier mapping.
     """
     if not os.path.isdir(out_dir):
         return
     for name in BUNDLE_FILES:
         target = _supersede_file(os.path.join(out_dir, name))
         if target is not None:
-            preserved[name] = os.path.basename(target)
+            preserved.append(
+                {
+                    "original": name,
+                    "preserved": os.path.basename(target),
+                    "source": "previous bundle",
+                }
+            )
 
 
 def _record_failed_attempt(out_dir, stage, exc, preserved):
@@ -306,10 +313,26 @@ def _record_failed_attempt(out_dir, stage, exc, preserved):
     for name in BUNDLE_FILES:
         try:
             target = _supersede_file(os.path.join(out_dir, name))
-        except OSError:
+        except OSError as error:
+            # A file that cannot be moved is reported, never silently dropped:
+            # it may still be at the bundle root.
+            preserved.append(
+                {
+                    "original": name,
+                    "preserved": None,
+                    "source": "interrupted attempt",
+                    "error": str(error),
+                }
+            )
             continue
         if target is not None:
-            preserved[name] = os.path.basename(target)
+            preserved.append(
+                {
+                    "original": name,
+                    "preserved": os.path.basename(target),
+                    "source": "interrupted attempt",
+                }
+            )
     record = {
         "gate_attempt": "FAILED",
         "current_bundle": False,
@@ -320,7 +343,8 @@ def _record_failed_attempt(out_dir, stage, exc, preserved):
         "note": (
             "This attempt did not complete. No o1-results.json or manifest.csv "
             "at the bundle root is current; earlier files are preserved under "
-            "'.superseded' names (see preserved_files)."
+            "'.superseded' names (see preserved_files). An entry with a null "
+            "'preserved' name could not be moved and carries its error."
         ),
     }
     try:

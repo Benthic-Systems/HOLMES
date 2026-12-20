@@ -192,8 +192,13 @@ class GateCliTest(unittest.TestCase):
         self.assertEqual(record["stage"], "input loading")
         self.assertEqual(record["error_type"], "SystemExit")
         self.assertFalse(record["current_bundle"])
-        self.assertEqual(
-            record["preserved_files"]["o1-results.json"], "o1-results.superseded.json"
+        self.assertIn(
+            {
+                "original": "o1-results.json",
+                "preserved": "o1-results.superseded.json",
+                "source": "previous bundle",
+            },
+            record["preserved_files"],
         )
 
     def test_gate_exception_retires_previous_bundle(self):
@@ -251,6 +256,69 @@ class GateCliTest(unittest.TestCase):
         record = json.loads(self._read("gate-attempt-failed.json"))
         self.assertEqual(record["stage"], "evidence writing")
         self.assertEqual(record["error_type"], "OSError")
+        # Both the previous bundle's ranking and the partial attempt's ranking
+        # are recorded, with their own preserved names.
+        preserved = record["preserved_files"]
+        self.assertIn(
+            {
+                "original": "o1-results.json",
+                "preserved": "o1-results.superseded.json",
+                "source": "previous bundle",
+            },
+            preserved,
+        )
+        self.assertIn(
+            {
+                "original": "o1-results.json",
+                "preserved": "o1-results.superseded.1.json",
+                "source": "interrupted attempt",
+            },
+            preserved,
+        )
+
+
+    def test_cleanup_failure_is_recorded_not_dropped(self):
+        self._write_previous_bundle()
+        real_supersede = cli._supersede_file
+        calls = {"o1-results.json": 0}
+
+        def flaky_supersede(path):
+            name = os.path.basename(path)
+            if name == "o1-results.json":
+                calls[name] += 1
+                if calls[name] == 2:  # the interrupted attempt's fresh ranking
+                    raise OSError("synthetic move failure")
+            return real_supersede(path)
+
+        real_write = cli._write_text
+
+        def flaky_write(path, text):
+            if os.path.basename(path) == "gate-results.json":
+                raise OSError("synthetic disk failure")
+            return real_write(path, text)
+
+        with self.assertRaises(OSError), contextlib.redirect_stdout(io.StringIO()), mock.patch.object(
+            cli, "_load_everything", return_value=(self.config, _FakeAtlas(), [])
+        ), mock.patch.object(
+            cli.gate_mod, "run_gate", return_value=_gate_result("PASS")
+        ), mock.patch.object(
+            cli, "compute_run", return_value={"synthetic": "ranking"}
+        ), mock.patch.object(
+            cli, "_write_text", side_effect=flaky_write
+        ), mock.patch.object(
+            cli, "_supersede_file", side_effect=flaky_supersede
+        ):
+            cli.main(["gate", "--config", self.config_path, "--out-dir", self.out_dir])
+
+        record = json.loads(self._read("gate-attempt-failed.json"))
+        failures = [entry for entry in record["preserved_files"] if entry.get("error")]
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0]["original"], "o1-results.json")
+        self.assertIsNone(failures[0]["preserved"])
+        self.assertEqual(failures[0]["source"], "interrupted attempt")
+        self.assertIn("synthetic move failure", failures[0]["error"])
+        # The file that could not be moved is still there, and the record says so.
+        self.assertTrue(os.path.exists(os.path.join(self.out_dir, "o1-results.json")))
 
 
 if __name__ == "__main__":
